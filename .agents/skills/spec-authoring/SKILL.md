@@ -1,7 +1,7 @@
 ---
 name: spec-authoring
-version: 1.1.0
-description: ③ 定案時 orchestrator 寫 bdd-docs/{feature-id}/spec.md 的格式。用於：寫 spec.md 的做法、改動範圍、資料表設計的指向與驗收條件、④ 分次委派時的「切片與沿用」、同一塊功能的第二次迭代、bug 修復或沒有行為變更時的驗收寫法
+version: 1.2.0
+description: ③ 定案時 orchestrator 寫 bdd-docs/{feature-id}/spec.md 的格式。用於：寫 spec.md 的做法、改動範圍、資料表設計的指向、元件規範那一行與驗收條件、④ 分次委派時的「切片與沿用」、同一塊功能的第二次迭代、bug 修復或沒有行為變更時的驗收寫法
 ---
 
 # spec.md 怎麼寫
@@ -46,6 +46,19 @@ description: ③ 定案時 orchestrator 寫 bdd-docs/{feature-id}/spec.md 的格
 ```
 
 表格本身留在 `data-model.md`（`sa-analyst` 寫，格式見 skill `er-modeling`），**不抄進 `spec.md`** —— 兩份會走鐘，而 `implementer` 與 `reviewer` 讀的是這一行指到的那一節。使用者在 ③ 改了欄位細節 → 改 `data-model.md` 那一節，不是在 `spec.md` 另寫一份差異。迭代時這一行寫在那一次的 `## 迭代 N` 底下，指到 `## 迭代 N：A)`。
+
+## 元件規範：一行，只顯示
+
+`sa-analyst` 的做法有「元件規範：」那一行 → 選定做法的那一行**原樣**抄到做法底下（迭代時寫在那一次的 `## 迭代 N` 底下）：
+
+```text
+- 元件規範：guidelines/components/kafka.md（依賴 spring-kafka；改到 OrderPublisher）
+```
+
+- 寫「無」也要寫；② 跳過、你自己查的時候不用寫（`implementer` 收尾前會自己比對）。
+- **③ 只讓他看到、不另外問。** 他說哪一份不該列、或漏了哪一份，照他的改。
+- `implementer`／`reviewer` 讀的就是這一行列的檔：它們回報「元件規範漏列：{檔名}」→ 補進這一行，**在 ⑤ 之前**（`reviewer` 才會照它審）。這是補資訊，不是改核准範圍，不用重問核准。
+- 使用者換了做法 → 換成那個做法的那一行。
 
 ## ④ 分次委派時：「切片與沿用」
 

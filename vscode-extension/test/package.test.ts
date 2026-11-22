@@ -104,16 +104,19 @@ test('面板永遠在；還沒裝工作流時它是安裝入口（以前這裡�
   assert.ok(fs.existsSync(path.join(ext, pkg.contributes.viewsContainers.activitybar[0].icon)), '活動列圖示不存在');
 });
 
-test('不在背景問 Codex 的信任狀態，也不留 codex 的設定；信任只在使用者按下去時寫（trust-hooks）', () => {
+test('不在背景問 Codex 的信任狀態；信任只在使用者按下去時寫（trust-hooks）；extension 自己不叫 codex', () => {
   // doctor 4.10.0 起預設就不問，所以這裡**問的那條路一個參數都不該出現** ——
   // 帶 -CheckHookTrust 等於把那個 15 秒的子行程請回背景健檢，而「沒信任」光知道也沒用。
   // 4.28.0 起 codexSdlc.trustHooks 回來了，但不是問：它是一次使用者點頭的動作，跑 sdlc.ps1 trust-hooks 直接寫信任
   // （VS Code 的 Codex chat 沒有「Hooks need review」，以前那句「去 codex 裡按」對它的使用者按不到）。
+  // 4.34.0 起 codexSdlc.codexPath 回來了，意思也不同：它是「codex 在哪」，交給 sdlc.ps1 問模型清單（debug models，
+  // 0.3 秒、快取 24 小時）—— 跟信任無關，也不讓背景健檢多問任何東西。
   // app-server 由 sdlc.ps1 叫，extension 自己不碰 codex。註解先拿掉：說明為什麼不做的句子本身會提到它。
   const src = fs.readFileSync(path.join(ext, 'src/extension.ts'), 'utf8').replace(/^\s*\/\/.*$/gm, '');
-  assert.doesNotMatch(src, /app-server|codexPath|CheckHookTrust/);
+  assert.doesNotMatch(src, /app-server|CheckHookTrust/);
   assert.match(src, /runSdlc\(root, 'trust-hooks', \['-Yes'\]\)/, 'trustHooks 要經過 sdlc.ps1 trust-hooks（確認框之後才帶 -Yes）');
-  assert.ok(!Object.keys(pkg.contributes.configuration.properties).includes('codexSdlc.codexPath'));
+  const codexSrc = fs.readFileSync(path.join(ext, 'src/codex.ts'), 'utf8');
+  assert.doesNotMatch(codexSrc, /child_process|spawn|exec/, 'codex.ts 只找檔，不執行 codex —— 要問 codex 的一律是 sdlc.ps1');
   const ids = pkg.contributes.commands.map((c: { command: string }) => c.command);
   assert.ok(!ids.includes('codexSdlc.pickCodex'), 'codexSdlc.pickCodex 還在');
   assert.ok(ids.includes('codexSdlc.trustHooks'), '「hooks 沒在跑」的按鈕指向 codexSdlc.trustHooks，它要有宣告');

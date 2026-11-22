@@ -556,6 +556,23 @@ Describe-Suite 'agent-lint / 檢查 8：規範檔要有讀者' {
         } finally { Remove-Item $Scratch -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
+    It-Should '元件規範（components/）不要求 agent 提到檔名，但檔頭寫壞了必須紅燈' {
+        # 元件規範靠檔頭的 applies-when 路由：寫壞的那份 component-match 永遠比對不到，跟沒有讀者的規範檔同一種靜默。
+        New-CleanScratch | Out-Null
+        $cdir = Join-Path $ScratchGuidelines 'components'
+        New-Item -ItemType Directory -Path $cdir -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $cdir 'kafka.md'), "---`napplies-when:`n  dependencies: [spring-kafka]`n---`n## MUST`n- x`n", [Text.UTF8Encoding]::new($false))
+        try {
+            $r = Invoke-Lint
+            Assert-Equal 0 $r.exit "合法的元件規範被要求要有 agent 提到檔名；stderr: $($r.stderr)"
+            [IO.File]::WriteAllText((Join-Path $cdir 'kafka.md'), "## MUST`n- x`n", [Text.UTF8Encoding]::new($false))
+            $r = Invoke-Lint
+            Assert-Equal 2 $r.exit '沒有檔頭的元件規範通過了'
+            Assert-Match 'component-guideline-invalid' $r.stderr
+            Assert-Match 'kafka\.md' $r.stderr
+        } finally { Remove-Item $Scratch -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
     It-Should '沒有 guidelines/ 的專案不受影響' {
         New-CleanScratch | Out-Null
         try {

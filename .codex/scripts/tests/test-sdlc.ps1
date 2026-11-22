@@ -92,10 +92,17 @@ function Get-DoctorPath {
     return "$DoctorBin$([IO.Path]::PathSeparator)$env:PATH"
 }
 
+# PATH 上沒有 codex 時，受測腳本會去編輯器的擴充目錄找 OpenAI 擴充內附的那一份（Resolve-Codex）——
+# 不給 -EditorHome 就是這台機器的家目錄，裝了 OpenAI 擴充的維護者跑出來的結果會不一樣。一律指到一個空的地方，要測的自己給。
+function Add-IsolatedEditorHome([hashtable]$p) {
+    if (-not $p.ContainsKey('EditorHome')) { $p['EditorHome'] = Join-Path $SdlcRoot 'editor-home' }
+}
+
 function Invoke-SdlcJson {
     param([string]$Cmd, [hashtable]$Params = @{}, [hashtable]$Env = @{}, [string[]]$Rest = @())
     $p = @{ Command = $Cmd; Json = $true }
     foreach ($k in $Params.Keys) { $p[$k] = $Params[$k] }
+    Add-IsolatedEditorHome $p
     if ($Cmd -eq 'doctor' -and -not $Env.ContainsKey('PATH')) { $Env = $Env.Clone(); $Env['PATH'] = Get-DoctorPath }
     $r = Invoke-Script $Sdlc -Params $p -Env $Env -Positional $Rest
     $j = $null
@@ -117,6 +124,7 @@ function Invoke-Sdlc {
     param([string]$Cmd, [hashtable]$Params = @{}, [string[]]$Rest = @())
     $p = @{ Command = $Cmd }
     foreach ($k in $Params.Keys) { $p[$k] = $Params[$k] }
+    Add-IsolatedEditorHome $p
     return Invoke-Script $Sdlc -Params $p -Positional $Rest
 }
 
@@ -1126,6 +1134,41 @@ Describe-Suite 'sdlc / guidelines 檢查只讀「專案規範」那一節' {
         } finally { Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
+    It-Should '出貨的 agent 定義 ＋ 出貨的 guidelines 骨架 → 不報 missing／orphan' {
+        # 回歸（4.33.0 打包時才被 extension 的整合測試抓到）：「專案規範」那一節裡寫了 `spec.md`（加了反引號），
+        # doctor 就把它當成規範檔名，要求每個專案建 guidelines/spec.md —— 全新安裝的 doctor 就是紅的。
+        # 上面幾條用的是捏出來的 agent，看不到真的那幾份寫了什麼，所以這裡直接拿出貨的那幾份來驗。
+        $rel = New-SdlcRelease 'r-gr' -Agents @(); $t = New-SdlcTarget 't-gr'
+        New-Item -ItemType Directory -Path (Join-Path $rel '.codex/agents') -Force | Out-Null
+        foreach ($a in @(Get-ChildItem '.codex/agents' -Filter *.toml -File)) { Copy-Item $a.FullName (Join-Path $rel ".codex/agents/$($a.Name)") }
+        foreach ($g in @(Get-ChildItem 'guidelines' -Filter *.md -File)) { New-SdlcFile (Join-Path $t "guidelines/$($g.Name)") ([IO.File]::ReadAllText($g.FullName)) }
+        try {
+            $j = Invoke-SdlcJson install @{ Source = $rel; Target = $t }
+            $bad = @($j.data.guidelines | Where-Object { $_.code -in 'missing', 'orphan' })
+            Assert-Equal 0 $bad.Count "出貨的 agent 跟出貨的骨架對不上：$(@($bad | ForEach-Object text) -join ' | ')"
+        } finally { Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '元件規範的檔頭寫壞了 → warn component-invalid；合法的不報' {
+        # 元件規範靠檔頭路由，寫壞的那份永遠比對不到 —— 而它不在「專案規範」那一節的檔名清單裡，missing／orphan 都看不到它。
+        $rel = New-SdlcRelease 'r-gc'; $t = New-SdlcTarget 't-gc'
+        foreach ($f in 'component-match.ps1', 'lib/components.ps1', 'lib/workspace-repos.ps1', 'lib/source-files.ps1', 'lib/node-project.ps1') {
+            $dst = Join-Path $rel ".codex/scripts/$f"
+            New-Item -ItemType Directory -Path (Split-Path $dst -Parent) -Force | Out-Null
+            Copy-Item ".codex/scripts/$f" $dst
+        }
+        New-SdlcFile (Join-Path $t 'guidelines/components/kafka.md') "## MUST`n- x`n"
+        New-SdlcFile (Join-Path $t 'guidelines/components/redis.md') "---`napplies-when:`n  keywords: [redis]`n---`n## MUST`n- x`n"
+        try {
+            $j = Invoke-SdlcJson install @{ Source = $rel; Target = $t }
+            $f = @($j.data.guidelines | Where-Object code -eq 'component-invalid')
+            Assert-Equal 1 $f.Count "沒報寫壞的元件規範：$(@($j.data.guidelines | ForEach-Object code) -join ',')"
+            Assert-Equal 'warn' $f[0].level
+            Assert-Match 'kafka\.md' $f[0].text
+            Assert-True ($f[0].text -notmatch 'redis\.md') '合法的那份被誤報'
+        } finally { Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
     It-Should '真的缺規範檔時照樣報（證明上一條不是把檢查整個關掉）' {
         $body = "### 專案規範`n`n讀 ``api.md`` 與 ``sql.md``。`n"
         $rel = New-SdlcRelease 'r-gm' -AgentBody $body; $t = New-SdlcTarget 't-gm'
@@ -1777,6 +1820,32 @@ exit /b 0
                 Assert-Match $case.text $w "$($case.want)：原因沒講清楚"
                 if ($case.want -ne 'too-old') { Assert-True ($w -notmatch '0\.154\.0') "$($case.want)：版本夠新卻叫人升級：$w" }
             }
+        } finally { Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should 'models：PATH 上沒有 codex（只用 VS Code chat）→ 問 OpenAI 擴充內附的那一份（-EditorCodexPath）；PATH 上有的優先' {
+        $t = New-ModelsTarget 'm5c'; $codex = New-ModelsCodex
+        try {
+            $j = Invoke-SdlcJson models @{ Target = $t } -Env (Get-MachineEnv)
+            Assert-Equal 'codex-not-found' $j.data.models.catalog.reason
+            Assert-Match 'codexSdlc\.codexPath' (@($j.warnings) -join "`n") '找不到時沒說在 VS Code 裡要設哪一個'
+
+            $j = Invoke-SdlcJson models @{ Target = $t; EditorCodexPath = $codex } -Env (Get-MachineEnv)
+            Assert-Equal 0 $j.exit "warnings: $($j.warnings -join ' | ')"
+            Assert-Equal $true $j.data.models.catalog.available '只用 VS Code chat 的人還是問不到模型清單 —— model 只能照 schema 的範例猜'
+            Assert-Equal (Resolve-Path $codex).Path $j.data.models.catalog.codexPath
+
+            # 給了、但檔已經不在（OpenAI 擴充剛升版或移除）：照舊往下找，不當成錯。
+            $j = Invoke-SdlcJson models @{ Target = $t; EditorCodexPath = (Join-Path $SdlcRoot 'gone/codex.exe') } -Env (Get-MachineEnv)
+            Assert-Equal 'codex-not-found' $j.data.models.catalog.reason
+
+            # PATH 上也有一份：用 PATH 的（跟終端機開 codex 的人拿到同一份）。
+            $pathDir = Join-Path $SdlcRoot 'path-codex'
+            Copy-Item (Split-Path $codex) $pathDir -Recurse
+            $e = Get-MachineEnv
+            $e.PATH = (@($pathDir, (Split-Path ([Environment]::ProcessPath) -Parent), [Environment]::SystemDirectory) -join ';')
+            $j = Invoke-SdlcJson models @{ Target = $t; EditorCodexPath = $codex } -Env $e
+            Assert-Equal (Resolve-Path (Join-Path $pathDir 'codex.cmd')).Path $j.data.models.catalog.codexPath 'PATH 上有 codex，卻改用了擴充內附的'
         } finally { Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
     }
 

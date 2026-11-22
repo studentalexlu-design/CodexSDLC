@@ -19,7 +19,8 @@
 #        散落在十幾個檔裡，漏一處的症狀通常是「執行期被擋下，而訊息指向錯的原因」）
 #   6. 產物路徑合約：生產者／路由者／消費者三方都提到同一個路徑
 #   7. bdd-workflow-version.json 可解析且帶版本號
-#   8. guidelines/ 底下每個規範檔都有 agent 讀（檔名即路由鍵，沒有讀者就是靜默失效）
+#   8. guidelines/ 底下每個規範檔都有 agent 讀（檔名即路由鍵，沒有讀者就是靜默失效）；
+#      guidelines/components/*.md 的檔頭看得懂（它們靠 applies-when 路由，寫壞了同樣靜默失效）
 #   9. SDLC-TUNING 區塊與 sdlc.config.json 一致（改了設定卻沒 apply，症狀是零）
 #  10. 版本號單一真相：AGENTS.md 與 config.toml 的標題要對得上版本檔
 #  11. VS Code extension 的 package.json 版本 = 版本檔（repo 裡有 extension 原始碼時才檢查）
@@ -305,6 +306,9 @@ $artifactContracts = @(
     # 而 orchestrator 因為沒有被告知那一行的意義，把它當雜訊濾掉，使用者永遠不知道
     # 自己在 ③ 批准的是一個違反團隊規範的做法 —— 然後 ⑤ 才炸，而 ③ 已經回不去了。
     @{ path = 'guidelines/';                       roles = @('bdd-orchestrator', 'sa-analyst', 'implementer', 'reviewer') }
+    # v4.33.0：元件規範。sa-analyst 判斷哪幾份適用、orchestrator 把那一行抄進 spec.md（③ 只顯示）、
+    # implementer 與 reviewer 照那一行讀 —— 兩邊讀同一批。漏掉任何一方，那份規範就在那一站靜默失效。
+    @{ path = 'guidelines/components/';            roles = @('bdd-orchestrator', 'sa-analyst', 'implementer', 'reviewer') }
 )
 foreach ($c in $artifactContracts) {
     $lit = [regex]::Escape($c.path)
@@ -344,7 +348,20 @@ if (Test-Path $GuidelineDir) {
         if ($g.Name -eq 'README.md') { continue }
         if ($allAgentText -notmatch [regex]::Escape($g.Name)) {
             Add-V 'guideline-has-no-reader' "$GuidelineDir/$($g.Name)" `
-                  '沒有任何 agent 提到這個檔名 —— 規範不會被讀到，而且完全靜默。把檔名寫進讀它的 agent 的「專案規範」一節，或把內容併進已經有讀者的檔'
+                  '沒有任何 agent 提到這個檔名 —— 規範不會被讀到，而且完全靜默。把檔名寫進讀它的 agent 的「專案規範」一節，或把內容併進已經有讀者的檔，或改成元件規範（guidelines/components/，檔頭宣告什麼時候適用）'
+        }
+    }
+    # 元件規範（4.33.0）：guidelines/components/*.md 不靠檔名路由，靠檔頭的 applies-when。檔頭寫壞的那份
+    # component-match 永遠比對不到、sa-analyst 也判斷不了 —— 跟沒有讀者的規範檔是同一種靜默。
+    # 讀者是「spec.md 的元件規範那一行列了誰」，所以 agent 要提到的是目錄，不是每個檔名（檢查 6 的合約守它）。
+    $componentsLib = Join-Path $ScriptDir 'lib/components.ps1'
+    if ((Test-Path (Join-Path $GuidelineDir 'components')) -and (Test-Path $componentsLib)) {
+        . $componentsLib
+        foreach ($c in @(Get-ComponentGuidelines $GuidelineDir)) {
+            if (-not $c.valid) {
+                Add-V 'component-guideline-invalid' $c.path `
+                      "檔頭有誤：$($c.errors -join '；') —— 寫法見 .codex/bdd-workflow/guidelines-guide.md 的「元件規範」；改完跑 pwsh -NoProfile -File .codex/scripts/component-match.ps1 -Validate"
+            }
         }
     }
 }

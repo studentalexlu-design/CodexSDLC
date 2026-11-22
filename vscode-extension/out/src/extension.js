@@ -14,7 +14,7 @@
 // pack.ps1 同一次建置複製進去的，所以「兩份 payload 分岔」在構造上不會發生。
 //
 // 這支檔是唯一 import vscode 的地方。能在純 Node 底下測的邏輯都在
-// pwsh／contract／status／diagnostics／config／schema／tree／codelens。
+// pwsh／codex／contract／status／diagnostics／config／schema／tree／codelens。
 var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
     if (k2 === undefined) k2 = k;
     var desc = Object.getOwnPropertyDescriptor(m, k);
@@ -56,6 +56,7 @@ exports.deactivate = deactivate;
 const fs = __importStar(require("node:fs"));
 const path = __importStar(require("node:path"));
 const vscode = __importStar(require("vscode"));
+const codex_1 = require("./codex");
 const codelens_1 = require("./codelens");
 const config_1 = require("./config");
 const contract_1 = require("./contract");
@@ -171,6 +172,8 @@ class Cockpit {
     callCount = {};
     pwshCache;
     pwshWarned = false;
+    editorCodexCache;
+    codexWarned;
     updateTimer;
     lastPicked;
     settingsView;
@@ -252,12 +255,22 @@ class Cockpit {
                 this.pwshCache = undefined;
                 this.pwshWarned = false;
             }
+            if (e.affectsConfiguration('codexSdlc.codexPath'))
+                this.codexWarned = undefined;
             if (e.affectsConfiguration('codexSdlc')) {
                 this.render();
                 this.refreshViews();
                 for (const s of this.states.values())
                     this.schedule(s, 0);
             }
+        }), 
+        // 裝上／升級／移除 OpenAI 的 Codex 擴充：它內附的 codex 換了，模型清單要重問。
+        vscode.extensions.onDidChange(() => {
+            const before = this.editorCodexCache?.codex;
+            this.editorCodexCache = undefined;
+            if (this.editorCodex() !== before)
+                for (const s of this.states.values())
+                    this.schedule(s, 0);
         }));
         // 工作流的檔一變就重新健檢：改了設定、apply 寫了 toml、升級換了版本檔、check-update 寫了快取、hooks.json 被改、規範檔或開關變了。
         const watcher = vscode.workspace.createFileSystemWatcher('**/{sdlc.config.json,.codex/agents/*.toml,.codex/hooks.json,.codex/bdd-workflow/bdd-workflow-version.json,bdd-docs/.sdlc/update-cache.json,guidelines/*,guidelines/.gate-disabled,AGENTS.md.new}');
@@ -437,6 +450,41 @@ class Cockpit {
         this.log(`✖ ${r.message}`);
         return (0, status_1.statusFromFailure)('pwsh-missing', r.message);
     }
+    // OpenAI 擴充內附的 codex（只用 VS Code chat、PATH 上沒有 codex 的人，模型清單要問它）。
+    // 按擴充的路徑快取：OpenAI 擴充升版會換目錄，換了才重找。
+    editorCodex() {
+        const ext = vscode.extensions.getExtension(codex_1.OPENAI_EXTENSION_ID);
+        if (!ext)
+            return undefined;
+        if (this.editorCodexCache?.extensionPath !== ext.extensionPath) {
+            const list = (dir) => {
+                try {
+                    return fs.readdirSync(dir, { withFileTypes: true }).map((e) => ({ name: e.name, dir: e.isDirectory() }));
+                }
+                catch {
+                    return [];
+                }
+            };
+            this.editorCodexCache = { extensionPath: ext.extensionPath, codex: (0, codex_1.findBundledCodex)(ext.extensionPath, process.platform, list) };
+        }
+        return this.editorCodexCache.codex;
+    }
+    // 要帶給這支 sdlc.ps1 的 codex 參數。舊版腳本不認得的不帶（見 codex.ts）。
+    codexArgsFor(scriptRoot) {
+        const setting = vscode.workspace.getConfiguration('codexSdlc').get('codexPath') ?? '';
+        const settingExists = !!setting.trim() && (() => { try {
+            return fs.statSync(setting.trim()).isFile();
+        }
+        catch {
+            return false;
+        } })();
+        const r = (0, codex_1.codexArgs)({ setting, settingExists, editorCodex: this.editorCodex(), scriptVersion: this.workflowVersion(scriptRoot) });
+        if (r.problem && r.problem !== this.codexWarned) {
+            this.codexWarned = r.problem;
+            this.log(`✖ ${r.problem}`);
+        }
+        return r.args;
+    }
     log(line) {
         this.output.appendLine(`[${new Date().toLocaleTimeString()}] ${line}`);
     }
@@ -473,7 +521,7 @@ class Cockpit {
         const pw = this.pwsh();
         const script = path.join(scriptRoot, SDLC_REL);
         this.callCount[command] = (this.callCount[command] ?? 0) + 1;
-        const run = await (0, pwsh_1.runPwsh)(pw.path, (0, pwsh_1.fileArgs)(script, [command, ...args]), { cwd, timeoutMs });
+        const run = await (0, pwsh_1.runPwsh)(pw.path, (0, pwsh_1.fileArgs)(script, [command, ...this.codexArgsFor(scriptRoot), ...args]), { cwd, timeoutMs });
         if (run.spawnError || run.timedOut) {
             const msg = run.timedOut ? `sdlc.ps1 ${command} 超過 ${Math.round(timeoutMs / 1000)} 秒沒有結束` : `啟動 pwsh 失敗：${run.spawnError}`;
             this.log(`✖ ${msg}`);
@@ -1717,7 +1765,7 @@ function trustSentence(t) {
         case 'already-trusted': return 'hooks 在 Codex 早就信任了，強制層會跑。';
         case 'nothing-to-trust': return 'hooks.json 裡沒有這套工作流的 hook，沒有要信任的。';
         case 'cancelled': return '沒有信任 hooks（已取消）。';
-        case 'codex-not-found': return '沒有信任 hooks：找不到 codex 執行檔（PATH 上沒有，OpenAI 的 VS Code 擴充裡也沒找到）—— 在終端機開 codex 信任。';
+        case 'codex-not-found': return '沒有信任 hooks：找不到 codex 執行檔（PATH 上沒有，OpenAI 的 VS Code 擴充裡也沒找到）—— 裝在別處就設定 codexSdlc.codexPath 再試，或在終端機開 codex 信任。';
         case 'managed-only': return '沒有信任 hooks：組織政策只允許管理員部署的 hooks —— 請管理員部署（sdlc.ps1 managed-hooks）；管理員不部署時，跑 sdlc.ps1 git-hooks 補上 commit 前的檢查。';
         default: return `hooks 沒有信任成功（${t.result}）—— 強制層還沒在跑。`;
     }

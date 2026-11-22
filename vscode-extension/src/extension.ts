@@ -13,11 +13,12 @@
 // pack.ps1 同一次建置複製進去的，所以「兩份 payload 分岔」在構造上不會發生。
 //
 // 這支檔是唯一 import vscode 的地方。能在純 Node 底下測的邏輯都在
-// pwsh／contract／status／diagnostics／config／schema／tree／codelens。
+// pwsh／codex／contract／status／diagnostics／config／schema／tree／codelens。
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { codexArgs, findBundledCodex, OPENAI_EXTENSION_ID } from './codex';
 import { configLenses } from './codelens';
 import { ConfigReadError, countRules, readConfig, type ConfigSnapshot } from './config';
 import {
@@ -189,6 +190,8 @@ class Cockpit implements vscode.Disposable {
   private readonly callCount: Record<string, number> = {};
   private pwshCache?: PwshResolution;
   private pwshWarned = false;
+  private editorCodexCache?: { extensionPath: string; codex: string | undefined };
+  private codexWarned?: string;
   private updateTimer?: NodeJS.Timeout;
   private lastPicked?: string;
   private settingsView?: vscode.TreeView<SettingNode>;
@@ -280,7 +283,14 @@ class Cockpit implements vscode.Disposable {
       vscode.workspace.onDidChangeWorkspaceFolders(() => this.syncRoots()),
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration('codexSdlc.pwshPath')) { this.pwshCache = undefined; this.pwshWarned = false; }
+        if (e.affectsConfiguration('codexSdlc.codexPath')) this.codexWarned = undefined;
         if (e.affectsConfiguration('codexSdlc')) { this.render(); this.refreshViews(); for (const s of this.states.values()) this.schedule(s, 0); }
+      }),
+      // 裝上／升級／移除 OpenAI 的 Codex 擴充：它內附的 codex 換了，模型清單要重問。
+      vscode.extensions.onDidChange(() => {
+        const before = this.editorCodexCache?.codex;
+        this.editorCodexCache = undefined;
+        if (this.editorCodex() !== before) for (const s of this.states.values()) this.schedule(s, 0);
       }),
     );
 
@@ -449,6 +459,29 @@ class Cockpit implements vscode.Disposable {
     return statusFromFailure('pwsh-missing', r.message);
   }
 
+  // OpenAI 擴充內附的 codex（只用 VS Code chat、PATH 上沒有 codex 的人，模型清單要問它）。
+  // 按擴充的路徑快取：OpenAI 擴充升版會換目錄，換了才重找。
+  private editorCodex(): string | undefined {
+    const ext = vscode.extensions.getExtension(OPENAI_EXTENSION_ID);
+    if (!ext) return undefined;
+    if (this.editorCodexCache?.extensionPath !== ext.extensionPath) {
+      const list = (dir: string) => {
+        try { return fs.readdirSync(dir, { withFileTypes: true }).map((e) => ({ name: e.name, dir: e.isDirectory() })); } catch { return []; }
+      };
+      this.editorCodexCache = { extensionPath: ext.extensionPath, codex: findBundledCodex(ext.extensionPath, process.platform, list) };
+    }
+    return this.editorCodexCache.codex;
+  }
+
+  // 要帶給這支 sdlc.ps1 的 codex 參數。舊版腳本不認得的不帶（見 codex.ts）。
+  private codexArgsFor(scriptRoot: string): string[] {
+    const setting = vscode.workspace.getConfiguration('codexSdlc').get<string>('codexPath') ?? '';
+    const settingExists = !!setting.trim() && (() => { try { return fs.statSync(setting.trim()).isFile(); } catch { return false; } })();
+    const r = codexArgs({ setting, settingExists, editorCodex: this.editorCodex(), scriptVersion: this.workflowVersion(scriptRoot) });
+    if (r.problem && r.problem !== this.codexWarned) { this.codexWarned = r.problem; this.log(`✖ ${r.problem}`); }
+    return r.args;
+  }
+
   private log(line: string): void {
     this.output.appendLine(`[${new Date().toLocaleTimeString()}] ${line}`);
   }
@@ -482,7 +515,7 @@ class Cockpit implements vscode.Disposable {
     const pw = this.pwsh() as Extract<PwshResolution, { ok: true }>;
     const script = path.join(scriptRoot, SDLC_REL);
     this.callCount[command] = (this.callCount[command] ?? 0) + 1;
-    const run = await runPwsh(pw.path, fileArgs(script, [command, ...args]), { cwd, timeoutMs });
+    const run = await runPwsh(pw.path, fileArgs(script, [command, ...this.codexArgsFor(scriptRoot), ...args]), { cwd, timeoutMs });
     if (run.spawnError || run.timedOut) {
       const msg = run.timedOut ? `sdlc.ps1 ${command} 超過 ${Math.round(timeoutMs / 1000)} 秒沒有結束` : `啟動 pwsh 失敗：${run.spawnError}`;
       this.log(`✖ ${msg}`);
@@ -1586,7 +1619,7 @@ export function trustSentence(t: TrustData): string {
     case 'already-trusted': return 'hooks 在 Codex 早就信任了，強制層會跑。';
     case 'nothing-to-trust': return 'hooks.json 裡沒有這套工作流的 hook，沒有要信任的。';
     case 'cancelled': return '沒有信任 hooks（已取消）。';
-    case 'codex-not-found': return '沒有信任 hooks：找不到 codex 執行檔（PATH 上沒有，OpenAI 的 VS Code 擴充裡也沒找到）—— 在終端機開 codex 信任。';
+    case 'codex-not-found': return '沒有信任 hooks：找不到 codex 執行檔（PATH 上沒有，OpenAI 的 VS Code 擴充裡也沒找到）—— 裝在別處就設定 codexSdlc.codexPath 再試，或在終端機開 codex 信任。';
     case 'managed-only': return '沒有信任 hooks：組織政策只允許管理員部署的 hooks —— 請管理員部署（sdlc.ps1 managed-hooks）；管理員不部署時，跑 sdlc.ps1 git-hooks 補上 commit 前的檢查。';
     default: return `hooks 沒有信任成功（${t.result}）—— 強制層還沒在跑。`;
   }

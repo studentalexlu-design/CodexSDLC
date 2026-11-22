@@ -51,7 +51,8 @@ param(
     [string]$CacheDir,                     # fetch 用：下載回來的發佈物放哪（預設 LocalApplicationData/codex-sdlc/payloads）
     [string]$Bundled,                      # fetch 用：本機已經有的那一份發佈物（資料夾或 .zip；預設 = -Source）；遠端拿不到時就用它
     [switch]$NoRemote,                     # fetch 用：只認本機那一份，一條連線都不開
-    [string]$CodexPath,                    # doctor -CheckHookTrust 用：codex 執行檔（預設找 PATH）
+    [string]$CodexPath,                    # 要問 codex 的指令用（doctor、models、set、trust-hooks…）：codex 執行檔（預設找 PATH，再找 OpenAI VS Code 擴充內附的）
+    [string]$EditorCodexPath,              # VS Code extension 用：OpenAI 擴充（openai.chatgpt）內附 codex 的位置，VS Code 告訴它的（比猜擴充目錄準）。PATH 上有 codex 時不用
     [switch]$CheckHookTrust,               # doctor 用：另外叫起 codex 問 hooks 的信任狀態（預設不問，見 Get-HookTrust）
     [switch]$TrustHooks,                   # install／update 用：裝完順便替你在 Codex 信任這套工作流的 hooks（= 同意 trust-hooks 寫 ~/.codex/config.toml）
     [string]$OutDir,                       # managed-hooks 用：部署包寫到哪個資料夾
@@ -493,7 +494,7 @@ function Merge-Config($cfg, [string]$srcRoot, [string]$newVersion) {
 # 升級永遠不動 guidelines/，但工具那半會變，而它跟 guidelines/ 之間有一份沒寫下來的合約：
 # 「檔名即路由鍵」。新版多讀一個檔名而使用者沒有那個檔 → 那一節規範完全不存在，且靜默。
 #
-# 每一條 finding 帶一個 code（absent／missing／orphan／gate-disabled／rules-invalid）給 -Json 的讀者用。
+# 每一條 finding 帶一個 code（absent／missing／orphan／gate-disabled／rules-invalid／component-invalid）給 -Json 的讀者用。
 function Test-Guidelines([string]$target, [string]$source) {
     $findings = @()
     $gdir = Join-Path $target 'guidelines'
@@ -565,6 +566,20 @@ function Test-Guidelines([string]$target, [string]$source) {
         $findings += [pscustomobject]@{
             level = 'warn'; code = 'gate-disabled'
             text  = 'guidelines/.gate-disabled 還在 —— 規範的機械層是關的，而且它會活過每一次升級（升級不動 guidelines/ 裡的它）。不需要就刪掉它。'
+        }
+    }
+
+    # 元件規範（4.33.0）：靠檔頭的 applies-when 路由，檔頭寫壞的那份永遠比對不到 —— 跟沒有讀者的規範檔同一種靜默。
+    $cmatch = Join-Path $source '.codex/scripts/component-match.ps1'
+    if ((Test-Path (Join-Path $gdir 'components')) -and (Test-Path $cmatch)) {
+        $r = Invoke-PwshScript $cmatch @('-Root', (Resolve-Path $target).Path, '-Validate', '-Json')
+        $v = $null; try { $v = $r.stdout | ConvertFrom-Json } catch { }
+        $bad = @($v.invalid | Where-Object { $_ })
+        if ($r.exit -ne 0 -and $bad.Count) {
+            $findings += [pscustomobject]@{
+                level = 'warn'; code = 'component-invalid'
+                text  = "guidelines/components/ 有 $($bad.Count) 份檔頭看不懂：$(@($bad | ForEach-Object { "$($_.name)（$($_.errors -join '；')）" }) -join '、') —— 這幾份不會被比對，也沒有人判斷得出它們什麼時候適用。寫法見 .codex/bdd-workflow/guidelines-guide.md 的「元件規範」。"
+            }
         }
     }
 
@@ -654,16 +669,18 @@ function Invoke-Lint([string]$root) {
 # 啟動 app-server 時它會去連 chatgpt.com 與 github.com（實測），所以子行程的 proxy 一律指向一個一定連不上的位址 ——
 # doctor 從構造上就碰不到網路，不靠 Codex 哪一版剛好沒有連。
 #
-# -IncludeEditor：PATH 上沒有 codex 時，再找 OpenAI 的 VS Code 擴充（openai.chatgpt）內附的那一份 ——
-# 只用 VS Code 的 Codex chat、從沒裝過 CLI 的人，PATH 上就是沒有 codex，而信任要靠它寫。
-# 只給信任相關的兩條路用（trust-hooks、doctor -CheckHookTrust）：環境檢查與 models 照舊只看 PATH／-CodexPath。
+# 找 codex 的順序：-CodexPath ＞ PATH ＞ OpenAI 的 VS Code 擴充（openai.chatgpt）內附的那一份。
+# 只用 VS Code 的 Codex chat、從沒裝過 CLI 的人，PATH 上就是沒有 codex —— 而信任要靠它寫、模型清單要問它
+# （4.34.0 以前只有信任那兩條路會找擴充內附的；模型清單與環境檢查一律「找不到 codex」，model 只能照 schema 的範例猜）。
+# 擴充內附的那一份：VS Code extension 用 -EditorCodexPath 告訴我們（VS Code 知道擴充裝在哪，Insiders／Cursor／Remote 都對）；
+# 從終端機跑、沒給的，自己去 $Editors 的擴充目錄找。
 # 內附的位置（extension 目錄底下的 bin/）是推的、沒有在裝了 OpenAI 擴充的機器上看過（docs/maintainers.md 有記）。
-function Resolve-Codex([switch]$IncludeEditor) {
+function Resolve-Codex {
     if ($CodexPath) { return $(if (Test-Path $CodexPath) { (Resolve-Path $CodexPath).Path } else { $null }) }
     $c = Get-Command codex -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($c) { return $c.Source }
-    if ($IncludeEditor) { return Find-EditorBundledCodex }
-    return $null
+    if ($EditorCodexPath -and (Test-Path -LiteralPath $EditorCodexPath -PathType Leaf)) { return (Resolve-Path -LiteralPath $EditorCodexPath).Path }
+    return Find-EditorBundledCodex
 }
 
 function Find-EditorBundledCodex {
@@ -774,7 +791,7 @@ function Get-HookTrust([string]$target) {
     # doctor 的收尾會告訴你這個參數在哪。
     # **檔在不在照查** —— hooks.json 不見是工具檔缺了，不是信任問題，而那一條有得修（補回工具檔）。
     if (-not $CheckHookTrust) { return [ordered]@{ status = 'skipped'; codex = $null; policy = $policy } }
-    $codex = Resolve-Codex -IncludeEditor
+    $codex = Resolve-Codex
     if (-not $codex) { return [ordered]@{ status = 'unknown'; reason = 'codex-not-found'; codex = $null; policy = $policy } }
 
     $root = (Resolve-Path $target).Path
@@ -960,7 +977,7 @@ function Invoke-HookTrustWrite([string]$target, [bool]$consented) {
     }
     $policy = Get-ManagedHooksPolicy
     if ($policy.managedOnly) { $out.result = 'managed-only'; Show-ManagedOnlyPolicy $policy; return $out }
-    $codex = Resolve-Codex -IncludeEditor
+    $codex = Resolve-Codex
     $out.codex = $codex
     if (-not $codex) {
         $out.result = 'codex-not-found'
@@ -1156,7 +1173,8 @@ function Show-HookHeartbeat($hb) {
 #   子代理的 effort 不在它的模型支援之列 → **spawn 直接失敗**（頂層對話則是靜默降到模型的上限）
 #   這版 Codex 不認得的模型               → 照樣 spawn，用 fallback 的模型資料，沒有任何提示
 #   agent 的 model 是 inherit              → 跟主對話同一個模型；主對話沒設模型 = 清單裡 visibility=list、priority 最小的那個
-# 找不到 codex（只用 IDE 的 Codex 擴充）或它太舊、沒有 debug models → 退回 schema 的靜態清單，並且明講「沒有對 Codex 驗證」。
+# 只用 IDE 的 Codex 擴充的人，問的是擴充內附的那一份（見 Resolve-Codex）—— 他的子代理就是那一份在跑。
+# 連那一份都找不到、或它太舊沒有 debug models → 退回 schema 的靜態清單，並且明講「沒有對 Codex 驗證」。
 $ModelCatalogTtlHours = 24
 $ModelCatalogMinCodex = '0.154.0'     # debug models 從這一版起才有
 
@@ -1384,7 +1402,7 @@ function Get-ModelsData($catalog, $session, $findings, $cfg) {
 
 function Get-CatalogReasonText($catalog) {
     switch ($catalog.reason) {
-        'codex-not-found' { return '找不到 codex 執行檔（只用 IDE 的 Codex 擴充時是正常的；要驗就加 -CodexPath <codex 的完整路徑>）' }
+        'codex-not-found' { return '找不到 codex 執行檔（PATH 上沒有，OpenAI 的 VS Code 擴充裡也沒找到）—— 要驗就加 -CodexPath <codex 的完整路徑>；在 VS Code 裡是設定 codexSdlc.codexPath' }
         'no-version'      { return "codex --version 沒有給出版本（$($catalog.codex.path)）" }
         'timeout'         { return "codex debug models 逾時（$($catalog.codex.path)）" }
         'too-old'         { return "這版 codex（$($catalog.codex.version)）沒有 debug models，要 $ModelCatalogMinCodex 以上：$($catalog.codex.path)" }
@@ -1526,7 +1544,7 @@ function Get-EnvironmentReport([string]$target) {
     $codexBreaks = "機械強制層（hooks.json 的形狀與 payload）是在 Codex $VerifiedCodexVersion 上實測的"
     $cx = Resolve-Codex
     if (-not $cx) {
-        $items += New-EnvItem 'codex' 'Codex' 'unknown' $codexBreaks -required $VerifiedCodexVersion -source '實測版本' -hint '找不到 codex 執行檔（只用 VS Code 的 Codex 擴充時是正常的）—— 要查就加 -CodexPath <codex 的完整路徑>'
+        $items += New-EnvItem 'codex' 'Codex' 'unknown' $codexBreaks -required $VerifiedCodexVersion -source '實測版本' -hint '找不到 codex 執行檔（PATH 上沒有，OpenAI 的 VS Code 擴充裡也沒找到）—— 要查就加 -CodexPath <codex 的完整路徑>；在 VS Code 裡是設定 codexSdlc.codexPath'
     } else {
         $cv = Get-CodexVersion $cx $root
         if (-not $cv.version) {
@@ -3717,7 +3735,7 @@ function Invoke-LabReport([string]$root) {
         if ($limit -and $max -gt $limit * 800) { [ordered]@{ script = $s.Name; maxMs = [int]$max; timeoutSec = $limit } }
     })
 
-    $codex = Resolve-Codex -IncludeEditor
+    $codex = Resolve-Codex
     $codexVer = if ($codex) { (Get-CodexVersion $codex $root).version } else { $null }
     $failed = @($results | Where-Object { $_.status -ne 'pass' }).Count + @($shape | Where-Object { $_.missingRequired.Count }).Count
     $script:Data.lab = [ordered]@{

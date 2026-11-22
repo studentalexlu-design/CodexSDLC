@@ -402,6 +402,29 @@ Describe-Suite 'delivery-check / 寫檔時那兩道 gate 交付前再跑一次�
         } finally { Remove-Item $DcRoot -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
+    It-Should '改動碰到元件規範、spec.md 沒列 → 紅（component-guideline-unlisted）；列了 → 綠' {
+        # implementer／reviewer 只讀 spec.md 列的元件規範：沒列就是沒人照 Kafka 標準寫、也沒人照它審，而測試照樣全綠。
+        New-DcProject
+        Write-DcFile 'guidelines/components/kafka.md' "---`napplies-when:`n  paths: [`"**/Messaging/**`"]`n---`n## MUST`n- topic 照命名規則`n"
+        Push-Location $DcRoot
+        try { git add -A 2>$null; git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -q -m comp 2>$null } finally { Pop-Location }
+        Write-DcFile 'src/Messaging/OrderPublisher.cs' 'class OrderPublisher {}'
+        Write-DcFile 'TestResults/run.trx' (New-DcTrx @('未出貨的訂單可以取消', '已出貨的訂單不能取消'))
+        try {
+            $r = Invoke-Dc
+            Assert-Equal 2 $r.exit "碰到 Kafka 卻沒列，交付出去了：$($r.stdout)"
+            Assert-True ('component-guideline-unlisted' -in $r.codes) "codes: $($r.codes -join ',')"
+            Assert-Match 'kafka\.md —— src/Messaging/OrderPublisher\.cs' (@(@($r.json.problems | Where-Object code -eq 'component-guideline-unlisted')[0].items) -join ' ')
+            Assert-Equal 'failed' $r.json.gates.components
+
+            Write-DcFile 'bdd-docs/cancel-order/spec.md' ($DcSpecBody + "`n- 元件規範：guidelines/components/kafka.md`n" + $DcDelivery)
+            Write-DcFile 'TestResults/run.trx' (New-DcTrx @('未出貨的訂單可以取消', '已出貨的訂單不能取消'))
+            $r = Invoke-Dc
+            Assert-Equal 0 $r.exit "列了還是紅：$($r.stdout)"
+            Assert-Equal 'passed' $r.json.gates.components
+        } finally { Remove-Item $DcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
     It-Should '乾淨的時候 OK 那一行講兩道 gate 的結果（不是 git 時講明規範沒掃）' {
         New-DcProject -NoGit
         try {

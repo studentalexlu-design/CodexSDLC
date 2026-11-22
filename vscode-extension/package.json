@@ -2,7 +2,7 @@
   "name": "codex-sdlc",
   "displayName": "Codex SDLC",
   "description": "Codex SDLC 工作流的駕駛艙：狀態列、設定面板、Problems、一鍵 doctor／apply／tune。它只是 sdlc.ps1 與各 gate 的殼，真相仍在 sdlc.config.json 與腳本裡。",
-  "version": "4.32.0",
+  "version": "4.34.1",
   "publisher": "codex-sdlc",
   "private": true,
   "engines": {
@@ -384,6 +384,12 @@
           "default": "",
           "scope": "machine",
           "markdownDescription": "PowerShell 7（`pwsh`）的完整路徑。留空 = 先找 PATH，再找常見的安裝位置。**只放這台機器的東西** —— 工作流本身的設定（model／effort、更新檢查）一律在專案根的 `sdlc.config.json`，不在這裡。"
+        },
+        "codexSdlc.codexPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Codex 執行檔（`codex`／`codex.exe`）的完整路徑。model／effort 的選項、健檢、信任 hooks 都要問它。留空 = 先找 PATH，再找 OpenAI 的 Codex 擴充（`openai.chatgpt`）內附的那一份 —— 只用 VS Code 的 Codex chat、沒裝 CLI 也找得到。兩處都找不到、或要指定另一份時才填。"
         },
         "codexSdlc.releaseSource": {
           "type": "string",

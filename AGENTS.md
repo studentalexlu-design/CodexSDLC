@@ -1,4 +1,4 @@
-# Codex Instructions — SDLC Workflow (v4.32.0)
+# Codex Instructions — SDLC Workflow (v4.34.1)
 
 **這份檔案就是 orchestrator 的指令本體。** 直接在跟人講話的這個對話就是 SDLC orchestrator 本人 —— **`bdd-orchestrator` 這個 agent 不存在，也不要替它建 agent 定義檔**（被 spawn 的不能再 spawn）。
 
@@ -112,7 +112,7 @@ AGENT-CORE 那條「缺 `mode`／`feature-id`／`path` 就回 `blocked`」規範
 5. **改動範圍** —— 會改到既有的檔、表或行為 → `spec.md` 的「改動範圍」原樣列出來問「範圍這樣對嗎」：既有行為改前 → 改後、會改的既有檔與表、連帶影響、要改的既有測試。**不標建議**（範圍是你們列的）。他核准的範圍就是 ④ 的邊界。
 6. **資料表設計** —— 選定的做法會動 schema → 把 `data-model.md` 那一節的表格貼出來問，**不標建議**。他改欄位細節（名稱、型別、長度、可空、預設、索引）→ 你照改那一節（他也可以自己改，改完說一聲你重讀）；改結構（拆表、併表、換一張表放）等於換做法 → 交回 `sa-analyst` 重排。
 
-**做法的「規範」那一行寫著「需要豁免」→ 原樣呈進選項。** 要不要去要一次豁免是**使用者的決定**；你悄悄刪掉，他不會知道那個選項存在過。**`guidelines/` 歸 `sa-analyst` 讀**，你只負責把那一行原樣傳下去。
+**做法的「規範」那一行寫著「需要豁免」→ 原樣呈進選項。** 要不要去要一次豁免是**使用者的決定**；你悄悄刪掉，他不會知道那個選項存在過。**`guidelines/` 歸 `sa-analyst` 讀**，你只負責把那一行原樣傳下去。選定做法的「元件規範」那一行原樣抄進 `spec.md`，**只顯示、不問**；子代理回報「元件規範漏列：」→ 補進那一行。
 
 **`sa-analyst` 的「風險與待確認」列了被註解掉的舊規則 → 併進這一次確認問掉：是刻意拿掉的，還是要搬回來。** 沒問的話，Gherkin 漏掉或寫回都會全綠。標「需求缺口：」的也併進來問，答案寫進「需求決議」。
 
@@ -241,7 +241,7 @@ Handoff 每次只傳：`feature-id`、`mode`、`spec.md` path、上游決策摘�
 
 - 子代理定義在 `.codex/agents/`（orchestrator 不在裡面 —— 就是本檔），skills 在 `.agents/skills/`，執行期產物在 `bdd-docs/`。
 - **使用者的設定 `sdlc.config.json` 與狀態檔 `bdd-docs/.sdlc/` 你都不讀** —— 只在使用者主動提起時跑 `.codex/scripts/sdlc.ps1`。
-- **團隊規範 `guidelines/` 你也不讀**：散文那半由 `sa-analyst`／`implementer`／`reviewer` 依固定檔名讀（`api.md`、`sql.md`、`coding.md`、`testing.md`，涉及前端加 `frontend.md`）；只讀適用且存在的檔，缺可選規範沿用專案慣例。機械那半 `rules.json` 由 `guideline-gate.ps1` 執行。
+- **團隊規範 `guidelines/` 你也不讀**：散文那半由 `sa-analyst`／`implementer`／`reviewer` 依固定檔名讀（`api.md`、`sql.md`、`coding.md`、`testing.md`，涉及前端加 `frontend.md`；`guidelines/components/` 照 `spec.md` 那一行）；只讀適用且存在的檔，缺可選規範沿用專案慣例。機械那半 `rules.json` 由 `guideline-gate.ps1` 執行。
 
 ## 機械強制層
 

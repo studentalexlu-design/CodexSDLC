@@ -1,6 +1,6 @@
 ---
 name: review-learning
-version: 1.0.0
+version: 1.1.0
 description: "Use when: 使用者要把審核（⑤）一再抓到的問題變成團隊規範（「把審核常抓到的問題整理成規範」「reviewer 一直抓同一種錯」「從 review 學規則」）。讀 sdlc.ps1 learn → 歸類 → 起草 rules.json／guidelines/*.md → 使用者確認 → 才寫。"
 ---
 
@@ -61,7 +61,7 @@ pwsh .codex/scripts/sdlc.ps1 learn -Json
 
 `.md` 的一條：
 
-- 放進讀者對得上的檔 —— `coding.md`（實作）、`testing.md`（測試）、`sql.md`（查詢或 schema）、`api.md`（對外 API）。**不要新開檔名**：沒有 agent 讀的檔不會生效，而且完全靜默。檔不存在就提議建那個檔名。
+- 放進讀者對得上的檔 —— `coding.md`（實作）、`testing.md`（測試）、`sql.md`（查詢或 schema）、`api.md`（對外 API）。**不要新開檔名**：沒有 agent 讀的檔不會生效，而且完全靜默。檔不存在就提議建那個檔名。只跟某個元件（Kafka、Redis…）有關的例外：寫進 `guidelines/components/` 那一份；還沒有就提議建一份，附檔頭的 `applies-when`（格式見 `.codex/bdd-workflow/guidelines-guide.md`），改完跑 `component-match.ps1 -Validate`。
 - 一行，祈使句，寫得出「違反了會怎麼壞」。預設放 `## SHOULD`；放 `## MUST` 等於讓 reviewer 把它判成必修、佔掉修正輪，要使用者選。
 - 每份 `.md` 有 150 行上限（檔頭寫的），加之前先數。
 

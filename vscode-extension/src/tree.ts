@@ -400,7 +400,10 @@ function agentNode(i: TreeInput, name: string, effort: string, model: string, pe
       ...editable(i, s && {
         kind: 'text', key: `agents.${name}.model`, title: `${name} 的 model`, current: model,
         prompt: `inherit = 不寫這一行，跟主對話用同一個模型${m?.session.model ? `（現在是 ${m.session.model}）` : ''}。` +
-          (cat ? `這台的 Codex ${cat.codexVersion ?? ''} 有：${visible.map((x) => x.slug).join('、')}` : '能用哪些看這台的 Codex：pwsh .codex/scripts/sdlc.ps1 models'),
+          (cat ? `這台的 Codex ${cat.codexVersion ?? ''} 有：${visible.map((x) => x.slug).join('、')}`
+            : m?.catalog.reason === 'codex-not-found'
+              ? '這台找不到 codex（PATH 上沒有，OpenAI 的 Codex 擴充裡也沒有），下面只是範例、沒有驗證。codex 裝在別處的話，設定 codexSdlc.codexPath。'
+              : '能用哪些看這台的 Codex：pwsh .codex/scripts/sdlc.ps1 models'),
         pattern: s.model.pattern, patternError: s.model.patternError,
         suggestions: cat
           ? [{ value: 'inherit', label: 'inherit', description: '不釘（預設），跟主對話一樣' },

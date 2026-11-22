@@ -16,6 +16,7 @@
 #      或那個檔的路徑／檔名就算。寬的那一側：同一個檔另一個問題也算數，不會假紅。
 #   4. 寫檔時那兩道 gate 再跑一次：這個 feature 的 bdd-docs/ 產出跑殘留掃描（dlp-gate），這次改過的檔跑規範的 block 規則
 #      （guideline-gate）。hooks 跑不起來的環境（公司政策只允許管理員部署的 hooks）寫檔時沒有人擋，這是最後一道。
+#   5. 元件規範（4.33.0）：這次改過的檔碰到的 guidelines/components/*.md，spec.md 的「元件規範」那一行都要列（component-match）。
 # 「外部來源只用替身驗過」只在 implementer 的回傳裡、不在磁碟上 —— 這支看不到，通過時提醒一句。
 #
 # 唯讀：不寫任何檔。DLP：只回 scenario 標題、檔:行與審核的問題摘要（都已經在 bdd-docs/ 或 QA 的 .feature 裡）。
@@ -277,7 +278,7 @@ if ($knownMissing.Count) {
 #   - 殘留掃描（dlp-gate）：這個 feature 的 bdd-docs/ 產出，加上 project-map.md。
 #   - 規範（guideline-gate）：工作區裡每個 repo 改過或新增的檔（lib/workspace-repos.ps1）。不掃整個 repo ——
 #     既有的違規不是這次造成的，擋下來 orchestrator 也無從處理。不是 git 的專案判不出改過哪些檔，跳過（gates.guideline 說明）。
-$gates = [ordered]@{ dlp = $null; guideline = $null }
+$gates = [ordered]@{ dlp = $null; guideline = $null; components = $null }
 $here = (Get-Location).Path
 $dlpTargets = @(Get-ChildItem -LiteralPath $featureDir -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { [IO.Path]::GetRelativePath($here, $_.FullName) -replace '\\', '/' })
 if (Test-Path -LiteralPath "$DocsRoot/project-map.md" -PathType Leaf) { $dlpTargets += "$($DocsRoot.TrimEnd('/', '\'))/project-map.md" }
@@ -294,16 +295,9 @@ if ($dlpTargets.Count) {
         }
     }
 }
-$changed = @()
 $repos = @(Get-WorkspaceRepos $here)
-foreach ($repo in $repos) {
-    $top = @((Invoke-GitUtf8 $repo.dir @('rev-parse', '--show-toplevel')).lines) | Select-Object -First 1
-    if (-not $top) { continue }
-    $changed += @(@((Invoke-GitUtf8 $top @('diff', '--name-only', 'HEAD')).lines) + @((Invoke-GitUtf8 $top @('ls-files', '--others', '--exclude-standard')).lines) |
-        ForEach-Object { [IO.Path]::GetRelativePath($here, (Join-Path $top $_)) -replace '\\', '/' })
-}
 $docsPrefix = ($DocsRoot -replace '\\', '/').Trim('/') + '/'
-$changed = @($changed | Select-Object -Unique | Where-Object { -not $_.StartsWith($docsPrefix) -and (Test-Path -LiteralPath $_ -PathType Leaf) })
+$changed = @(Get-WorkspaceChanges $here $docsPrefix | ForEach-Object { $_.rel })
 if (-not $repos.Count) { $gates.guideline = 'no-git' }
 elseif ($changed.Count) {
     $gl = $null
@@ -312,6 +306,27 @@ elseif ($changed.Count) {
     if ($gl -and $gl.block_count -gt 0) {
         $gates.guideline = 'failed'
         Add-Problem 'guideline-block' "改過的檔違反 guidelines/rules.json 的 block 規則（$($gl.block_count) 處）" '交回 implementer（mode: fix）依規則修正；規則本身有誤就改 rules.json（或降為 warn）' @($gl.hits | Where-Object severity -eq 'block' | ForEach-Object { "$($_.file):$($_.line) —— $($_.rule)" })
+    }
+}
+
+# ---- 5. 元件規範：這次的改動碰到的，spec.md 都要列（4.33.0） ----
+# implementer／reviewer 只讀 spec.md「元件規範」那一行列的 guidelines/components/*.md。碰到 Kafka 卻沒列 kafka.md，
+# 就是沒有人照團隊的 Kafka 標準寫、也沒有人照它審 —— 而測試照樣全綠。比對規則在 component-match.ps1（同一支給 ④⑤ 自查）。
+if (Test-Path -LiteralPath 'guidelines/components' -PathType Container) {
+    if (-not $repos.Count) { $gates.components = 'no-git' }
+    else {
+        $cm = $null
+        try { $cm = (& (Join-Path $PSScriptRoot 'component-match.ps1') -Changed -FeatureId $FeatureId -DocsRoot $DocsRoot -Json 2>$null | Out-String) | ConvertFrom-Json } catch { }
+        if (-not $cm -or $cm.error) { $gates.components = 'error' }
+        else {
+            $gates.components = if (@($cm.unlisted).Count -or @($cm.listed_missing).Count) { 'failed' } else { 'passed' }
+            if (@($cm.unlisted).Count) {
+                Add-Problem 'component-guideline-unlisted' 'spec.md 的「元件規範」沒列這次的改動碰到的元件規範' '補進 spec.md 的「元件規範」那一行；reviewer 的回報沒提到它（「元件規範漏列：」）就交回 reviewer（mode: code）對它再審一次 —— 沒有人照它審過' @($cm.unlisted | ForEach-Object { $n = $_; $t = @($cm.touched | Where-Object name -eq $n)[0]; "$n —— $(@(@($t.files | Select-Object -First 2) + @($t.dependencies | Select-Object -First 2 | ForEach-Object { "$($_.file) 加了 $($_.name)" })) -join '、')" })
+            }
+            if (@($cm.listed_missing).Count) {
+                Add-Problem 'component-guideline-missing' 'spec.md 的「元件規範」列了 guidelines/components/ 沒有的檔' '更正那一行的檔名（打錯字，或那份規範已經刪了）' @($cm.listed_missing)
+            }
+        }
     }
 }
 
@@ -336,7 +351,8 @@ if ($Json) {
     $v = if ($verdict -eq 'FAIL') { '審核 FAIL（每一項必修都已列進殘留風險）' } else { '審核 PASS' }
     $gl = switch ($gates.guideline) { "no-git" { "規範：不是 git、判不出改過的檔，沒掃" } $null { "規範：沒有改過的檔" } "no-rules" { "規範：沒有 rules.json" } "disabled" { "規範：已被 .gate-disabled 關閉" } default { "規範：通過" } }
     $dl = switch ($gates.dlp) { "disabled" { "殘留掃描：已被 .dlp-disabled 關閉" } $null { "殘留掃描：沒有產出" } default { "殘留掃描：通過" } }
-    "[delivery-check] OK — $FeatureId：$v、$g、交付一節列了 $($required.Count) 項要列的殘留風險；$dl、$gl。"
+    $cp = switch ($gates.components) { "passed" { "、元件規範：列齊了" } "no-git" { "、元件規範：不是 git、判不出改過的檔，沒比對" } "error" { "、元件規範：component-match 沒跑起來，沒比對" } default { "" } }
+    "[delivery-check] OK — $FeatureId：$v、$g、交付一節列了 $($required.Count) 項要列的殘留風險；$dl、$gl$cp。"
     "  ! $reminder"
 } else {
     [Console]::Error.WriteLine("[delivery-check] $FeatureId：$($problems.Count) 項沒過，先處理再交付：")

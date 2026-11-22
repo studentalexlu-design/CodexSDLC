@@ -152,7 +152,9 @@ function statusFromDoctor(d, now) {
     if (d.models) {
         tooltip.push(d.models.catalog.available
             ? `model／effort：對照這台 Codex ${d.models.catalog.codexVersion ?? ''} 的模型清單`
-            : 'model／effort：沒對 Codex 驗證（這台問不到模型清單）');
+            : d.models.catalog.reason === 'codex-not-found'
+                ? 'model／effort：沒對 Codex 驗證（找不到 codex —— 裝在別處就設定 codexSdlc.codexPath）'
+                : 'model／effort：沒對 Codex 驗證（這台問不到模型清單）');
     }
     if (d.lint.ran && d.lint.passed)
         tooltip.push('agent-lint：通過');

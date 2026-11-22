@@ -63,6 +63,7 @@ mode: {mode}
 - **`## MUST` 那節跟驗收條件同級。** 做不到 → 回 `blocked`／`partial` 寫明是哪一條，**例外由使用者決定**。
 - **`## SHOULD` 盡量照做。** 跟驗收條件衝突時以驗收條件為準，並寫進「風險與待確認」。
 - **沒標 MUST／SHOULD 的一律當 SHOULD。**
+- **元件規範**：spec.md「元件規範」那一行列的 `guidelines/components/` 底下的檔，動手之前一起讀，MUST／SHOULD 同上。**回報 `completed` 之前**跑 `pwsh -NoProfile -File .codex/scripts/component-match.ps1 -Changed -FeatureId {feature-id}`：exit 2 → 這次的改動碰到了沒列的那一份，讀它、照它改，「風險與待確認」寫 `元件規範漏列：{檔名}`（orchestrator 補進 spec.md，reviewer 才會照它審）；列了卻不存在的照訊息回報。
 - `guidelines/` 不存在就是沒有規範 —— **那時照驗收條件與該專案既有的慣例做就好**。特別是 `bdd-docs/project-map.md`：它是「這個 repo 現在怎麼做」，不是「團隊規定怎麼做」，拿它當規範只會讓不合規的舊碼繁殖。
 
 規範裡機械可查的部分（禁用語法、禁用 API）由 `.codex/scripts/guideline-gate.ps1` 在你**每次寫檔之後**自動掃。命中會擋下來，訊息帶 rule id、檔:行與修法 —— **當場改掉**。留給 ⑤ 的話，它會佔掉有限的修正輪（預設 3 輪）。

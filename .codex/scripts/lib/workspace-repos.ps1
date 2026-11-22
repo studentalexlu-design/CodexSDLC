@@ -71,3 +71,26 @@ function Invoke-GitUtf8([string]$dir, [string[]]$gitArgs) {
     finally { if ($prevEnc) { try { [Console]::OutputEncoding = $prevEnc } catch { } } }
     return [pscustomobject]@{ ok = ($code -eq 0); exit = $code; lines = @($out | Where-Object { $_ }) }
 }
+
+# 工作區裡每個 repo 改過或新增（未追蹤、沒被 ignore）的檔。delivery-check、component-match 共用 —— 「這次改了什麼」
+# 只能有一個定義：兩邊各算一份，一邊多算了刪除的檔或巢狀 repo，另一邊就在同一個改動上給出不同的答案。
+# 每筆：rel（相對 $Root、正斜線）、top（那個 repo 的頂層）、path（相對 top，git -C top 用）、untracked。
+# 排除 $ExcludePrefix 開頭的（bdd-docs/）與已經刪掉的檔。HEAD 還不存在的 repo（剛 init）只有未追蹤的那一半。
+function Get-WorkspaceChanges([string]$Root, [string]$ExcludePrefix = '') {
+    $out = @(); $seen = @{}
+    foreach ($repo in @(Get-WorkspaceRepos $Root)) {
+        $top = @((Invoke-GitUtf8 $repo.dir @('rev-parse', '--show-toplevel')).lines) | Select-Object -First 1
+        if (-not $top) { continue }
+        $items = @(@((Invoke-GitUtf8 $top @('diff', '--name-only', 'HEAD')).lines) | ForEach-Object { [pscustomobject]@{ p = $_; u = $false } }) +
+                 @(@((Invoke-GitUtf8 $top @('ls-files', '--others', '--exclude-standard')).lines) | ForEach-Object { [pscustomobject]@{ p = $_; u = $true } })
+        foreach ($it in $items) {
+            $rel = [IO.Path]::GetRelativePath($Root, (Join-Path $top $it.p)) -replace '\\', '/'
+            if ($seen.ContainsKey($rel)) { continue }
+            if ($ExcludePrefix -and $rel.StartsWith($ExcludePrefix)) { continue }
+            if (-not (Test-Path -LiteralPath (Join-Path $Root $rel) -PathType Leaf)) { continue }
+            $seen[$rel] = $true
+            $out += [pscustomobject]@{ rel = $rel; top = $top; path = $it.p; untracked = $it.u }
+        }
+    }
+    return $out
+}

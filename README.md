@@ -100,7 +100,7 @@
 
 | 鍵 | 預設 | 說明 |
 | --- | --- | --- |
-| `agents.<名稱>.model`／`.effort` | `inherit` | 可用值見 `sdlc.ps1 models` |
+| `agents.<名稱>.model`／`.effort` | `inherit` | 可用值見 `sdlc.ps1 models`（問這台的 `codex`：`PATH` 上的，沒有就用 OpenAI VS Code 擴充內附的） |
 | `review.maxRounds` | `3` | 審核修正輪上限（1–5） |
 | `update.check`／`update.source` | `daily`／安裝時帶入 | 更新檢查與來源 |
 
@@ -113,7 +113,7 @@ pwsh .codex/scripts/sdlc.ps1 set -Preset balanced   # fast／balanced／deep
 
 ## 團隊規範
 
-`guidelines/` 的 `*.md` 為需判斷的規範（違反 MUST 判為必修），`rules.json` 為寫檔時機械檢查的規則。寫法見 `.codex/bdd-workflow/guidelines-guide.md`。
+`guidelines/` 的 `*.md` 為需判斷的規範（違反 MUST 判為必修），`rules.json` 為寫檔時機械檢查的規則。團隊對特定元件（Kafka、Redis 等）定好的標準用法寫在 `guidelines/components/`，一個元件一份，檔頭宣告什麼時候適用，只在改動碰到那個元件時才讀。寫法見 `.codex/bdd-workflow/guidelines-guide.md`。
 
 ## 組織政策不允許專案 hooks
 
