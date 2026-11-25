@@ -509,3 +509,68 @@ Describe-Suite 'delivery-check / [需決定] 與既有問題（4.32.0）' {
         } finally { Remove-Item $DcRoot -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
+
+Describe-Suite 'delivery-check / 架構：有 c2-containers.md 時核對 spec.md 的「架構」那一行（5.0.0）' {
+
+    $DcC2 = "# x —— C2`n## Container`n| id | 名稱 | 職責 | 技術 | 擁有的資料 | 程式位置 |`n|---|---|---|---|---|---|`n| api | API | 訂單 | .NET | 訂單 | src/ |`n"
+    $DcAdr = "# ADR-0001：單體`n- 狀態：採用`n- 日期：2026-11-22`n- container：全部`n"
+
+    It-Should '沒列「架構」那一行 → 紅；列齊了 → 綠，收據寫「架構：通過」' {
+        New-DcProject
+        Write-DcFile 'bdd-docs/architecture/c2-containers.md' $DcC2
+        Write-DcFile 'bdd-docs/architecture/adr/0001-monolith.md' $DcAdr
+        try {
+            $r = Invoke-Dc
+            Assert-Equal 2 $r.exit '有架構卻沒有「架構」那一行，照樣放行了'
+            Assert-True ('spec-architecture-line-missing' -in $r.codes) "報了 $($r.codes -join ',')"
+            Write-DcFile 'bdd-docs/cancel-order/spec.md' ($DcSpecBody + "`n- 架構：api；ADR-0001`n" + $DcDelivery)
+            $r = Invoke-Dc
+            Assert-Equal 0 $r.exit "列齊了還是紅：$($r.stdout) $($r.stderr)"
+            Assert-Equal 'passed' $r.json.gates.architecture
+        } finally { Remove-Item $DcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '列了被取代的 ADR → 紅' {
+        New-DcProject -spec ($DcSpecBody + "`n- 架構：api；ADR-0001`n" + $DcDelivery)
+        Write-DcFile 'bdd-docs/architecture/c2-containers.md' $DcC2
+        Write-DcFile 'bdd-docs/architecture/adr/0001-monolith.md' ($DcAdr -replace '狀態：採用', '狀態：被 ADR-0002 取代')
+        Write-DcFile 'bdd-docs/architecture/adr/0002-modules.md' ($DcAdr -replace 'ADR-0001：單體', 'ADR-0002：模組化單體')
+        try {
+            $r = Invoke-Dc
+            Assert-Equal 2 $r.exit
+            Assert-True ('spec-adr-superseded' -in $r.codes) "報了 $($r.codes -join ',')"
+            Assert-True ('spec-adr-unlisted' -in $r.codes) '取代它的那一份沒列，也沒報'
+        } finally { Remove-Item $DcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '這次改過的檔落在沒列的 container → 紅（寫「架構：無」也擋得到）；列了 → 綠' {
+        # 漏列的 container，它適用的 ADR 沒有人照著寫、也沒有人照著審。「這次改了什麼」跟規範那一道用同一份。
+        New-DcProject -spec ($DcSpecBody + "`n- 架構：無`n" + $DcDelivery)
+        Write-DcFile 'bdd-docs/architecture/c2-containers.md' $DcC2
+        Write-DcFile 'bdd-docs/architecture/adr/0001-monolith.md' $DcAdr
+        Write-DcFile 'src/Orders/CancelService.cs' 'class CancelService { void Cancel() {} }'   # 這次改的，還沒 commit
+        Write-DcFile 'TestResults/run.trx' (New-DcTrx @('未出貨的訂單可以取消', '已出貨的訂單不能取消'))
+        try {
+            $r = Invoke-Dc
+            Assert-Equal 2 $r.exit "改了 api 的檔、spec.md 卻寫「架構：無」，交付出去了：$($r.stdout)"
+            Assert-True ('spec-container-unlisted' -in $r.codes) "報了 $($r.codes -join ',')"
+            Assert-Match 'api ← src/Orders/CancelService\.cs' (@(@($r.json.problems | Where-Object code -eq 'spec-container-unlisted')[0].items) -join ' ')
+            Write-DcFile 'bdd-docs/cancel-order/spec.md' ($DcSpecBody + "`n- 架構：api；ADR-0001`n" + $DcDelivery)
+            Write-DcFile 'TestResults/run.trx' (New-DcTrx @('未出貨的訂單可以取消', '已出貨的訂單不能取消'))
+            $r = Invoke-Dc
+            Assert-Equal 0 $r.exit "列了還是紅：$($r.stdout) $($r.stderr)"
+        } finally { Remove-Item $DcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '架構檔也跑殘留掃描' {
+        New-DcProject -spec ($DcSpecBody + "`n- 架構：api；ADR-0001`n" + $DcDelivery)
+        Write-DcFile 'bdd-docs/architecture/c2-containers.md' $DcC2
+        Write-DcFile 'bdd-docs/architecture/adr/0001-monolith.md' $DcAdr
+        Write-DcFile 'bdd-docs/architecture/system-brief.md' "# x`n- 聯絡窗口 alice@example.com`n"
+        try {
+            $r = Invoke-Dc
+            Assert-Equal 2 $r.exit
+            Assert-True ('dlp-residual' -in $r.codes) 'architecture/ 沒被掃'
+        } finally { Remove-Item $DcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}

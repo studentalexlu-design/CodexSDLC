@@ -1,7 +1,7 @@
 ---
 name: sa-result-handling
-version: 1.0.0
-description: ② orchestrator 收到 sa-analyst 回傳後怎麼接。用於：sa-analyst 回 blocked（要 live DB、需求還很空、來源待確認）或 partial 時的重新委派
+version: 1.1.0
+description: ② orchestrator 收到 sa-analyst 回傳後怎麼接。用於：sa-analyst 回 blocked（要 live DB、需求還很空、來源待確認、架構變更、品質屬性缺口）或 partial 時的重新委派
 ---
 
 # sa-analyst 回來之後
@@ -14,6 +14,8 @@ description: ② orchestrator 收到 sa-analyst 回傳後怎麼接。用於：sa
 - **說需求還很空** → 回 ① 起草。
 - **說有「來源待確認」** → 回 ① 問來源。
 - 後兩種的現況它都已經寫進 `current-state.md`，回 ① 時直接用，**不要再委派一次 `survey`**。
+- **「風險與待確認」有 `架構變更：`**（`analyze`，或 `implementer`／`reviewer` 的回報）→ 照 skill `system-design` 的「架構變更」先問使用者，**不得自己挑一個做法繞過那份 ADR**。
+- **`mode: architect` 說有 `品質屬性缺口：`** → 回系統入口的 S2 問那幾題，答完寫進 `system-brief.md`，再委派（帶 `options.md` 的 path）。
 
 ## 中途停下（`blocked`／`partial`）
 

@@ -17,6 +17,9 @@
 #   4. 寫檔時那兩道 gate 再跑一次：這個 feature 的 bdd-docs/ 產出跑殘留掃描（dlp-gate），這次改過的檔跑規範的 block 規則
 #      （guideline-gate）。hooks 跑不起來的環境（公司政策只允許管理員部署的 hooks）寫檔時沒有人擋，這是最後一道。
 #   5. 元件規範（4.33.0）：這次改過的檔碰到的 guidelines/components/*.md，spec.md 的「元件規範」那一行都要列（component-match）。
+#   6. 架構（5.0.0）：有 bdd-docs/architecture/c2-containers.md 時，spec.md 的「架構」那一行要在、container 與 ADR 指得到、
+#      沒列被取代的 ADR、適用的 ADR 都列了、沒寫著「違反」；這次改過的檔照「程式位置」落到的 container 都要列，
+#      列到的 container「程式位置」不能還是「—」；架構檔本身的結構也要過（architecture-check）。
 # 「外部來源只用替身驗過」只在 implementer 的回傳裡、不在磁碟上 —— 這支看不到，通過時提醒一句。
 #
 # 唯讀：不寫任何檔。DLP：只回 scenario 標題、檔:行與審核的問題摘要（都已經在 bdd-docs/ 或 QA 的 .feature 裡）。
@@ -278,11 +281,13 @@ if ($knownMissing.Count) {
 #   - 殘留掃描（dlp-gate）：這個 feature 的 bdd-docs/ 產出，加上 project-map.md。
 #   - 規範（guideline-gate）：工作區裡每個 repo 改過或新增的檔（lib/workspace-repos.ps1）。不掃整個 repo ——
 #     既有的違規不是這次造成的，擋下來 orchestrator 也無從處理。不是 git 的專案判不出改過哪些檔，跳過（gates.guideline 說明）。
-$gates = [ordered]@{ dlp = $null; guideline = $null; components = $null }
+$gates = [ordered]@{ dlp = $null; guideline = $null; components = $null; architecture = $null }
 $here = (Get-Location).Path
 $dlpTargets = @(Get-ChildItem -LiteralPath $featureDir -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { [IO.Path]::GetRelativePath($here, $_.FullName) -replace '\\', '/' })
 if (Test-Path -LiteralPath "$DocsRoot/project-map.md" -PathType Leaf) { $dlpTargets += "$($DocsRoot.TrimEnd('/', '\'))/project-map.md" }
 if ($knownText) { $dlpTargets += $knownRel }
+$archDir = "$(($DocsRoot -replace '\\', '/').TrimEnd('/'))/architecture"
+if (Test-Path -LiteralPath $archDir -PathType Container) { $dlpTargets += @(Get-ChildItem -LiteralPath $archDir -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { [IO.Path]::GetRelativePath($here, $_.FullName) -replace '\\', '/' }) }
 if ($dlpTargets.Count) {
     $dlp = $null
     try { $dlp = (& (Join-Path $PSScriptRoot 'dlp-gate.ps1') -Path $dlpTargets -Json 2>$null | Out-String) | ConvertFrom-Json } catch { }
@@ -330,6 +335,22 @@ if (Test-Path -LiteralPath 'guidelines/components' -PathType Container) {
     }
 }
 
+# ---- 6. 架構：spec.md 的「架構」那一行（5.0.0） ----
+# implementer／reviewer 只讀那一行列的 ADR。漏列一份適用的、或列了已被取代的，就是照少一份（或舊的）規矩寫、照它審 ——
+# 測試照樣全綠，下一個 feature 的 ② 卻照新的那份排做法，系統裡就有兩種做法。比對規則在 architecture-check.ps1。
+# 「這次改了什麼」用上面第 4 項同一份（Get-WorkspaceChanges）：改到沒列的 container，寫「架構：無」也擋得到。
+if (Test-Path -LiteralPath "$archDir/c2-containers.md" -PathType Leaf) {
+    $ac = $null
+    $acArgs = @{ FeatureId = $FeatureId; Spec = $true; DocsRoot = $DocsRoot; Json = $true }
+    if ($changed.Count) { $acArgs['Files'] = $changed }
+    try { $ac = (& (Join-Path $PSScriptRoot 'architecture-check.ps1') @acArgs 2>$null | Out-String) | ConvertFrom-Json } catch { }
+    if (-not $ac -or $ac.error) { $gates.architecture = 'error' }
+    else {
+        $gates.architecture = if ($ac.passed) { 'passed' } else { 'failed' }
+        foreach ($p in @($ac.problems)) { Add-Problem $p.code $p.detail $p.fix @($p.items) }
+    }
+}
+
 $passed = $problems.Count -eq 0
 $reminder ='「外部來源只用替身驗過」只在 implementer 的回傳裡，這支看不到 —— 有的話確認已寫進交付。'
 
@@ -352,7 +373,8 @@ if ($Json) {
     $gl = switch ($gates.guideline) { "no-git" { "規範：不是 git、判不出改過的檔，沒掃" } $null { "規範：沒有改過的檔" } "no-rules" { "規範：沒有 rules.json" } "disabled" { "規範：已被 .gate-disabled 關閉" } default { "規範：通過" } }
     $dl = switch ($gates.dlp) { "disabled" { "殘留掃描：已被 .dlp-disabled 關閉" } $null { "殘留掃描：沒有產出" } default { "殘留掃描：通過" } }
     $cp = switch ($gates.components) { "passed" { "、元件規範：列齊了" } "no-git" { "、元件規範：不是 git、判不出改過的檔，沒比對" } "error" { "、元件規範：component-match 沒跑起來，沒比對" } default { "" } }
-    "[delivery-check] OK — $FeatureId：$v、$g、交付一節列了 $($required.Count) 項要列的殘留風險；$dl、$gl$cp。"
+    $ar = switch ($gates.architecture) { "passed" { "、架構：通過" } "error" { "、架構：architecture-check 沒跑起來，沒核對" } default { "" } }
+    "[delivery-check] OK — $FeatureId：$v、$g、交付一節列了 $($required.Count) 項要列的殘留風險；$dl、$gl$cp$ar。"
     "  ! $reminder"
 } else {
     [Console]::Error.WriteLine("[delivery-check] $FeatureId：$($problems.Count) 項沒過，先處理再交付：")

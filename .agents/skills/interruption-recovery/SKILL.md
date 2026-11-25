@@ -44,7 +44,7 @@ user-invocable: false
 
 1. **不得靜默停止**，也**不得**用同一個 prompt 立即重試。
 2. 先看目標產物存不存在、寫到什麼程度 —— 判斷有沒有部分成果。
-3. 以 `Codex user confirmation` 讓使用者選：壓縮後重試一次／縮小範圍再跑一次／暫停／✏️ 自行輸入。
+3. 問使用者：壓縮後重試一次／縮小範圍再跑一次／暫停。
 4. 壓縮重試只要求**最小可恢復的那一片**，而且必須比原 prompt 短。**第二次仍失敗 → 改走「工作量逾時」的切法，不要再壓縮第三次。**
 
 ### `blocked`
@@ -54,19 +54,19 @@ user-invocable: false
    - **外部側**（harness 閘門、工具不存在、來源是二進位、需要使用者批准）→ 再跑幾次結果都一樣，先解決外部原因。
 2. **不得續跑同一個子代理實例。** 復原一律是**新 spawn ＋ 修正過的 handoff**。
 3. 新 handoff 必須明列**「這次和上次差在哪」**：補上的批准、收斂後的範圍、更正的參數。**差異寫不出來就不要重試** —— 那是註定重複的一次消耗。
-4. 同一個 `blocked` 理由連續兩次沒解決 → 停止委派，以 `Codex user confirmation` 交回使用者。
+4. 同一個 `blocked` 理由連續兩次沒解決 → 停止委派，交回使用者。
 
 ## Reviewer 中斷
 
 第一次中斷後重呼叫時縮小 prompt：只給檔案路徑、審核焦點最多 3 項、要求 `VERDICT` 第一行輸出。
 
-第二次仍中斷 → orchestrator 自己做一次最小審核（只看「測試有沒有真的測到東西」），降級 PASS 前必須以 `Codex user confirmation` 取得使用者同意。這時 `bdd-docs/{feature-id}/review.md` 還是上一次 reviewer 寫的：最小審核查出要修的東西，修正 handoff 要寫明「review.md 是舊的，以摘要為準」，否則 `implementer` 會照舊的發現修。
+第二次仍中斷 → orchestrator 自己做一次最小審核（只看「測試有沒有真的測到東西」），降級 PASS 前必須問使用者、取得他的同意。這時 `bdd-docs/{feature-id}/review.md` 還是上一次 reviewer 寫的：最小審核查出要修的東西，修正 handoff 要寫明「review.md 是舊的，以摘要為準」，否則 `implementer` 會照舊的發現修。
 
 ## 子代理回 `partial`
 
 1. 讀它寫的「做完了／沒做完」與「風險與待確認」。
 2. **`sa-analyst` 的 `partial`，而且「風險與待確認」裡沒有要問使用者的問題 → 不問，直接再委派一次**，帶 `bdd-docs/{feature-id}/analysis.md` 與它寫的「下一件最小的事」。它停下來是撞到讀量上限，不是需要裁定；先問只是多等一次人，而他多半只會回「繼續」。**同一個需求只自動續跑這一次** —— 第二次 `partial` 照下一條問。**`mode: survey` 的 `partial` 不續跑**：照它寫的 `current-state.md` 起草，「沒查到」的標假設（skill `requirement-gap-analysis`）；資料來源不明時只問標「來源待確認」的，「沒查到」的留給 ②。
-3. 其餘（第二次 `partial`、有要問的問題、`implementer`／`reviewer` 的 `partial`）→ 以 `Codex user confirmation` 提供：繼續下一片／先審核已完成的部分／暫停／✏️ 自行輸入。`implementer` 的 `partial` 常是「要改『改動範圍』以外的既有東西」或「找到原因、修法待確認」（bug 分支），那是要使用者決定的事，不能自動續 —— 照 ③ 的改動範圍那一題問，他同意的補進 `spec.md` 再交回。
+3. 其餘（第二次 `partial`、有要問的問題、`implementer`／`reviewer` 的 `partial`）→ 問使用者：繼續下一片／先審核已完成的部分／暫停。`implementer` 的 `partial` 常是「要改『改動範圍』以外的既有東西」或「找到原因、修法待確認」（bug 分支），那是要使用者決定的事，不能自動續 —— 照 ③ 的改動範圍那一題問，他同意的補進 `spec.md` 再交回。
 4. 若繼續，新 spawn 帶上「已完成的部分」與「下一件最小的事」。
 
 ## 中斷後續跑

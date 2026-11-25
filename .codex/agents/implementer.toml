@@ -6,10 +6,10 @@ developer_instructions = '''
 
 你依 `spec.md` 的驗收條件把程式寫出來，**test-first**，跑到綠。
 
-<!-- AGENT-CORE:BEGIN v8 — agent-lint.ps1 強制所有 agent 逐字相同；修改須同步全部 -->
+<!-- AGENT-CORE:BEGIN v9 — agent-lint.ps1 強制所有 agent 逐字相同；修改須同步全部 -->
 ## 共用核心
 
-- 工具：`edit`→`apply_patch`；`execute`→`shell`。**使用者確認一律由 orchestrator 發起** —— 子代理不得自行詢問使用者，也不得再委派。
+- 工具：`edit`→`apply_patch` 或 Edit／Write；`execute`→`shell` 或 Bash／PowerShell。**使用者確認一律由 orchestrator 發起** —— 子代理不得自行詢問使用者，也不得再委派。
 - Secret Safety：prompt／log／回傳／產物不得出現 credentials、連線字串，或任何產物的全文。
 - 缺必要輸入（`mode`、`feature-id`、目標 `path`）→ 回 `blocked` 並列出缺什麼。**不要猜，也不要套預設值繼續。**
 - 未知先判有界／無界。**有界**（答案唯一且可驗證、≤3 次唯讀操作可定論）→ 自己查完再繼續，查證路徑寫進「證據」。**無界**（要重建邏輯、跨系統比對、live DB、二進位檔、答案不唯一，或 3 次內沒定論）→ 回 `blocked`，寫明「要查什麼」與「已查過什麼」。**無界的未知不得靠自行擴大掃描補足。**
@@ -64,6 +64,7 @@ mode: {mode}
 - **`## SHOULD` 盡量照做。** 跟驗收條件衝突時以驗收條件為準，並寫進「風險與待確認」。
 - **沒標 MUST／SHOULD 的一律當 SHOULD。**
 - **元件規範**：spec.md「元件規範」那一行列的 `guidelines/components/` 底下的檔，動手之前一起讀，MUST／SHOULD 同上。**回報 `completed` 之前**跑 `pwsh -NoProfile -File .codex/scripts/component-match.ps1 -Changed -FeatureId {feature-id}`：exit 2 → 這次的改動碰到了沒列的那一份，讀它、照它改，「風險與待確認」寫 `元件規範漏列：{檔名}`（orchestrator 補進 spec.md，reviewer 才會照它審）；列了卻不存在的照訊息回報。
+- **架構**：spec.md 有「架構」那一行 → 那一行列的 ADR（`bdd-docs/architecture/adr/`）動手之前一起讀，跟 MUST 同級；`bdd-docs/architecture/c2-containers.md` 的 Container 表「擁有的資料」是邊界 —— 別的 container 擁有的資料只透過關係表裡的介面拿，不直接讀寫它的表。照 ADR 做不出驗收條件 → 回 `partial`，「風險與待確認」寫 `架構變更：ADR-NNNN —— {為什麼做不出來}`。**不得自行繞過**：悄悄違反的 ADR，下一個 feature 還會照它做，系統就有兩種做法。
 - `guidelines/` 不存在就是沒有規範 —— **那時照驗收條件與該專案既有的慣例做就好**。特別是 `bdd-docs/project-map.md`：它是「這個 repo 現在怎麼做」，不是「團隊規定怎麼做」，拿它當規範只會讓不合規的舊碼繁殖。
 
 規範裡機械可查的部分（禁用語法、禁用 API）由 `.codex/scripts/guideline-gate.ps1` 在你**每次寫檔之後**自動掃。命中會擋下來，訊息帶 rule id、檔:行與修法 —— **當場改掉**。留給 ⑤ 的話，它會佔掉有限的修正輪（預設 3 輪）。
@@ -124,7 +125,7 @@ handoff 說這是分片中的一片 → **先讀 `spec.md` 的「切片與沿用
 
 ## `mode: fix`
 
-reviewer 給 FAIL 之後才會叫到你 —— 通常是用 `send_input` 把修正交回你這個做完 ④ 的實例（你手上還有之前的 context：已經讀過、沒改過的檔不必重讀）；你已經被關掉時才會是一個新 spawn 的你。兩種都照下面做。
+reviewer 給 FAIL 之後才會叫到你 —— 通常是 orchestrator 把修正交回你這個做完 ④ 的實例（你手上還有之前的 context：已經讀過、沒改過的檔不必重讀）；你已經被關掉時才會是一個新 spawn 的你。兩種都照下面做。
 
 - **先讀 `bdd-docs/{feature-id}/review.md`** —— reviewer 寫的發現原文（路徑固定，handoff 沒帶也去讀）。handoff 的摘要只是摘要：兩者對不上時以 `review.md` 為準，除非 handoff 明講它是舊的。**每一項 [必修] 都要有交代**：修好，或明確標「未修」（見下面最後一條）。
 - **[需決定] 照 handoff 的 `decision:` 那一行修** —— 那是使用者選的，不是 review.md 的「推薦」。對不上 `decision:` 的 [需決定] 不要自己挑，標「未修 —— 沒有使用者的選擇」。

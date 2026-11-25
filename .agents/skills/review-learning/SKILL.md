@@ -67,7 +67,7 @@ pwsh .codex/scripts/sdlc.ps1 learn -Json
 
 ## 4. 問使用者
 
-用 `Codex user confirmation`，一類一題，**每題帶題號，每個選項帶編號**。題目寫清楚：
+一類一題（格式照你那個工具的「問使用者」）。題目寫清楚：
 
 - 這一類是什麼、在哪幾個需求出現過（`feature` ＋ `location`，各一行，最多 3 個例子）、`failure` 那一句
 - 你的草稿（`rules.json` 的那一條，或 `.md` 的那一行與要放的檔、MUST 或 SHOULD）
@@ -78,13 +78,12 @@ pwsh .codex/scripts/sdlc.ps1 learn -Json
 1. 照草稿寫進去
 2. 寫進去，但改成 {另一個 severity，或 MUST↔SHOULD}
 3. 不要，這不是規範的事
-4. ✏️ 自行輸入…
 
 一輪最多 5 題，超過的先列標題，問他要不要下一輪。
 
 ## 5. 寫
 
-只寫他選了 1 或 2 的。寫進 `guidelines/rules.json`（沒有就新建，帶 `"$schema": "../.codex/bdd-workflow/rules.schema.json"`）或那份 `.md`。寫完：
+只寫他選了第 1 或第 2 項的。寫進 `guidelines/rules.json`（沒有就新建，帶 `"$schema": "../.codex/bdd-workflow/rules.schema.json"`）或那份 `.md`。寫完：
 
 ```
 pwsh -NoProfile -File .codex/scripts/guideline-gate.ps1 -Validate

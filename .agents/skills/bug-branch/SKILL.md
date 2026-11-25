@@ -34,4 +34,4 @@ description: orchestrator 走「症狀清楚、原因不明」分支時每一步
 
 ## ④ 修
 
-**`send_input` 交回 ②′ 那個 `implementer`**（訊息照 handoff 格式寫：`mode: build`、`feature-id`、同一份 `spec.md` path；它已經關了才新 spawn），照 ③ 核准的改動範圍修。原因在 ④ 才找到 → 它改 production code 之前會先回 `partial` 報修法：照 ③ 的第 2 題問他，寫進 `spec.md` 再交回。
+**交回 ②′ 那個 `implementer`**（訊息照 handoff 格式寫：`mode: build`、`feature-id`、同一份 `spec.md` path；它已經關了才新 spawn），照 ③ 核准的改動範圍修。原因在 ④ 才找到 → 它改 production code 之前會先回 `partial` 報修法：照 ③ 的第 2 題問他，寫進 `spec.md` 再交回。

@@ -506,7 +506,7 @@ Describe-Suite 'sdlc / 更新來源跟著發佈物走' {
 
 # 不碰這台機器上真正的東西：沒有 codex、編輯器家目錄指向 scratch。
 function Get-IsolatedDoctorParams([string]$t) {
-    return @{ Target = $t; CodexPath = (Join-Path $t 'no-such-codex.exe'); EditorHome = (Join-Path $SdlcRoot 'editor-home') }
+    return @{ Target = $t; CodexPath = (Join-Path $t 'no-such-codex.exe'); ClaudePath = (Join-Path $t 'no-such-claude.exe'); EditorHome = (Join-Path $SdlcRoot 'editor-home') }
 }
 
 Describe-Suite 'sdlc / -Json 是結構化合約（改措辭不紅、改欄位名必紅）' {
@@ -1476,6 +1476,43 @@ Describe-Suite 'sdlc / 發佈來源不只 GitHub：Gitea、GitLab（含自架）
             Assert-True (Test-Path (Join-Path $j.data.path 'editor/codex-sdlc-9.9.0.vsix')) "vsix 沒進快取的 editor/：$($seen -join ' ; ')"
             Assert-Equal 'cached' $j2.data.chosen
             Assert-Equal 1 @($seen | Where-Object { $_ -match '\.vsix' }).Count "快取裡已經有了還再下載一次：$($seen -join ' ; ')"
+        } finally { if ($forge) { Stop-StubForge $forge | Out-Null }; Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should 'fetch：發佈頁有兩份 zip → 裝過 Claude Code 那半的專案抓 -claude.zip、其他專案抓只有 Codex 的那一份，快取分開放' {
+        # 5.1.0 起發佈物有兩份。只看版號放快取的話，後下載的那一份會蓋掉先下載的 —— 只用 Codex 的專案下一次走快取，就裝到了 Claude Code 那半。
+        $forge = Start-StubForge
+        try {
+            $api = "$($forge.a)/api/v1/repos/team/flow"; $web = "$($forge.a)/team/flow"
+            $forge.routes["$api/releases/latest"] = @{ status = 200; type = 'application/json'; body = (@{
+                tag_name = 'v9.9.0'; body = ''; html_url = "$web/releases/tag/v9.9.0"; draft = $false; prerelease = $false
+                assets = @(
+                    @{ name = 'codex-sdlc-9.9.0-claude.zip'; browser_download_url = "$web/releases/download/v9.9.0/codex-sdlc-9.9.0-claude.zip" }
+                    @{ name = 'codex-sdlc-9.9.0.zip'; browser_download_url = "$web/releases/download/v9.9.0/codex-sdlc-9.9.0.zip" })
+            } | ConvertTo-Json -Depth 5) }
+            $forge.routes["$web/releases/download/v9.9.0/codex-sdlc-9.9.0.zip"] = @{ status = 200; type = 'application/zip'; body = (Get-PayloadBytes '9.9.0') }
+            $cl = New-SdlcRelease 'r-payload-claude' -Version '9.9.0'
+            New-SdlcFile (Join-Path $cl '.claude/agents/sa-analyst.md') "---`nname: sa-analyst`n---`n"
+            $clZip = Join-Path $SdlcRoot 'dl/codex-sdlc-9.9.0-claude.zip'
+            New-Item -ItemType Directory -Path (Split-Path $clZip -Parent) -Force | Out-Null
+            Compress-Archive -Path (Join-Path $cl '*') -DestinationPath $clZip -Force
+            $forge.routes["$web/releases/download/v9.9.0/codex-sdlc-9.9.0-claude.zip"] = @{ status = 200; type = 'application/zip'; body = [IO.File]::ReadAllBytes($clZip) }
+            $rel = New-SdlcRelease 'r-two'; $cache = Join-Path $SdlcRoot 'cache'
+            $tc = New-SdlcTarget 't-two-codex'; $tl = New-SdlcTarget 't-two-claude'
+            New-SdlcFile (Join-Path $tl 'bdd-docs/.sdlc/installed-manifest.json') '{ "workflow-version": "4.6.0", "files": { ".claude/agents/sa-analyst.md": "x" } }'
+            $base = @{ Source = $rel; Bundled = ''; SourceUrl = "gitea:$($forge.a)/team/flow"; CacheDir = $cache }
+            $jl  = Invoke-SdlcJson fetch ($base + @{ Target = $tl }) -Env (Get-ForgeEnv)
+            $jc  = Invoke-SdlcJson fetch ($base + @{ Target = $tc }) -Env (Get-ForgeEnv)
+            $jc2 = Invoke-SdlcJson fetch ($base + @{ Target = $tc }) -Env (Get-ForgeEnv)
+            $seen = Stop-StubForge $forge; $forge = $null
+            Assert-Equal 'claude' $jl.data.variant
+            Assert-Equal 'remote' $jl.data.chosen "warnings: $($jl.warnings -join ' | ')"
+            Assert-True (Test-Path (Join-Path $jl.data.path '.claude/agents/sa-analyst.md')) "裝過 Claude Code 那半的專案拿到的是只有 Codex 的那一份：$($seen -join ' ; ')"
+            Assert-Equal 'codex' $jc.data.variant
+            Assert-True (-not (Test-Path (Join-Path $jc.data.path '.claude'))) '只用 Codex 的專案拿到含 Claude Code 的那一份'
+            Assert-True ($jc.data.path -ne $jl.data.path) '兩份放進了同一個快取目錄'
+            Assert-Equal 'cached' $jc2.data.chosen
+            Assert-True (-not (Test-Path (Join-Path $jc2.data.path '.claude'))) '走快取時拿到了另一份'
         } finally { if ($forge) { Stop-StubForge $forge | Out-Null }; Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
     }
 

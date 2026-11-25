@@ -424,6 +424,51 @@ Describe-Suite 'handoff-lint / send_input（修正輪交回原本那個 implemen
     }
 }
 
+Describe-Suite 'handoff-lint / Claude Code 的 Agent 與 SendMessage（2.1.330 實測的形狀）' {
+
+    # Claude Code 的委派是 Agent（tool_input.prompt、subagent_type），交回原本那個子代理是 SendMessage（tool_input.message；
+    # PreToolUse 的 payload 另有一份截短的 content）。規則跟 Codex 的 spawn／send_input 一模一樣。
+    function New-FixMessage([string]$roundLine = '- round: 1') {
+        return "## meta`n- feature-id: order-cancel`n- mode: fix`n$roundLine`n- spec: bdd-docs/order-cancel/spec.md`n- 發現全文：bdd-docs/order-cancel/review.md`n`n## summary`n照 review.md 的必修修。"
+    }
+
+    It-Should 'Agent 帶完整的 handoff → 放行' {
+        $r = Invoke-Script $Script -Stdin (New-ClaudeHookPayload -Event 'PreToolUse' -Tool 'Agent' -ToolInput (New-ClaudeAgentCall $ValidBuild))
+        Assert-Equal 0 $r.exit "stderr: $($r.stderr)"
+    }
+
+    It-Should 'Agent 沒帶 mode → 擋，訊息說擋的是 Agent' {
+        $r = Invoke-Script $Script -Stdin (New-ClaudeHookPayload -Event 'PreToolUse' -Tool 'Agent' -ToolInput (New-ClaudeAgentCall 'lab task 1'))
+        Assert-Equal 2 $r.exit
+        Assert-Match 'missing-mode' $r.stderr
+        Assert-Match 'Agent blocked' $r.stderr
+    }
+
+    It-Should 'SendMessage 沒帶 mode 是追問 → 放行（跟 send_input 一樣）' {
+        # 改版前 SendMessage 被當成一次新的委派：每一次追問都被 missing-mode 擋下。
+        $r = Invoke-Script $Script -Stdin (New-ClaudeHookPayload -Event 'PreToolUse' -Tool 'SendMessage' -ToolInput (New-ClaudeSendMessage '剛才那個測試失敗的訊息貼一下前 3 行，順便說 log 在哪。')) -Params @{ Json = $true }
+        Assert-Equal 0 $r.exit "追問被擋了：$($r.stdout)"
+        $j = $r.stdout | ConvertFrom-Json
+        Assert-True $j.follow_up '沒有被認成追問'
+        Assert-Equal 'SendMessage' $j.tool
+    }
+
+    It-Should 'SendMessage 帶 mode: fix 是修正輪：超過上限 → 擋' {
+        $r = Invoke-Script $Script -Stdin (New-ClaudeHookPayload -Event 'PreToolUse' -Tool 'SendMessage' -ToolInput (New-ClaudeSendMessage (New-FixMessage '- round: 4'))) -Params @{ MaxReviewRounds = 3 }
+        Assert-Equal 2 $r.exit '修正輪交回原本的 implementer 就繞過了上限'
+        Assert-Match 'review-loop-exceeded' $r.stderr
+        Assert-Match 'SendMessage blocked' $r.stderr
+    }
+
+    It-Should 'SendMessage 合法的修正輪 → 放行，additionalContext 帶「修正輪 N／上限 M」（量的是完整的 message，不是截短的 content）' {
+        $r = Invoke-Script $Script -Stdin (New-ClaudeHookPayload -Event 'PreToolUse' -Tool 'SendMessage' -ToolInput (New-ClaudeSendMessage (New-FixMessage '- round: 1'))) -Params @{ MaxReviewRounds = 3 }
+        Assert-Equal 0 $r.exit "stderr: $($r.stderr)"
+        $out = $r.stdout.Trim() | ConvertFrom-Json
+        Assert-Equal 'PreToolUse' $out.hookSpecificOutput.hookEventName
+        Assert-Match '修正輪 1／上限 3' $out.hookSpecificOutput.additionalContext
+    }
+}
+
 Describe-Suite 'handoff-lint / spawn 前先看 effort 跟模型對不對得上（這次 spawn 會不會被 Codex 拒絕）' {
 
     # Codex（0.154.0／0.162.1 實測）對「effort 不在模型支援之列」的 spawn 直接回錯，子代理根本起不來。

@@ -476,6 +476,36 @@ Describe-Suite 'agent-lint / 檢查 6：產物路徑合約' {
         } finally { Remove-Item $Scratch -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
+    It-Should 'bdd-docs/architecture/ 生產者與路由者都提到、但 implementer／reviewer 沒提到 → 紅燈' {
+        # v5.0.0：系統入口定的 C2 與 ADR。implementer 不讀它，就照自己的習慣越過 container 邊界；reviewer 不讀它，
+        # 違反 ADR 也照樣 PASS —— 兩種都不報錯，下一個 feature 的 ② 卻照那份 ADR 排做法，系統裡就有兩種做法。
+        New-CleanScratch | Out-Null
+        New-ScratchOrchestrator @'
+## 委派
+
+| 要什麼 | 給誰 | mode |
+|---|---|---|
+| 查現況 | `sa-analyst` | `analyze` |
+| 實作 | `implementer` | `build`／`fix` |
+| 審核 | `reviewer` | `code` |
+
+系統入口寫 `bdd-docs/architecture/backlog.md`。
+'@ | Out-Null
+        New-ScratchAgent 'sa-analyst' '有 `bdd-docs/architecture/c2-containers.md` 就照它排做法。' | Out-Null
+        New-ScratchAgent 'implementer' '照 spec.md 寫程式。' | Out-Null
+        New-ScratchAgent 'reviewer' '審實作。' | Out-Null
+        try {
+            $r = Invoke-Lint
+            Assert-Equal 2 $r.exit 'implementer／reviewer 沒提到 architecture/ 卻通過了'
+            Assert-Match 'architecture/ 未出現在 implementer' $r.stderr
+            Assert-Match 'architecture/ 未出現在 reviewer' $r.stderr
+            New-ScratchAgent 'implementer' '照 `bdd-docs/architecture/adr/` 那幾份做。' | Out-Null
+            New-ScratchAgent 'reviewer' '照 `bdd-docs/architecture/adr/` 那幾份審。' | Out-Null
+            $r = Invoke-Lint
+            Assert-Equal 0 $r.exit "四方都提到卻紅了；stderr: $($r.stderr)"
+        } finally { Remove-Item $Scratch -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
     It-Should '沒有人用到的產物不強制' {
         # 這一版可能就是沒有 legacy-schema 的需求，不該因此紅燈。
         New-CleanScratch | Out-Null
@@ -1064,5 +1094,61 @@ $pad
             Assert-Equal 2 $r.exit 'CRLF 的那一份超過上限卻通過了'
             Assert-Match 'agents-md-too-large' $r.stderr
         } finally { Remove-Item $Scratch -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+Describe-Suite 'agent-lint / 檢查 16：Claude Code 那半的 hooks 真的擋得住' {
+
+    # 起點是正式的 claude-settings.json（它必須是乾淨的），每個紅燈案例只弄壞一處 —— 跟檢查 12 同一個做法。
+    # 工具名稱與寫法是 Claude Code 2.1.330 實測的：Windows 上 shell: powershell 的 hook 被包成
+    # pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "<command>"。
+    $ScratchFragment = Join-Path $Scratch 'claude-settings.json'
+    function New-ScratchFragment([scriptblock]$Mutate = {}) {
+        New-Item -ItemType Directory -Path $Scratch -Force | Out-Null
+        $h = Get-Content '.codex/bdd-workflow/claude-settings.json' -Raw -Encoding UTF8 | ConvertFrom-Json
+        & $Mutate $h
+        [IO.File]::WriteAllText($ScratchFragment, ($h | ConvertTo-Json -Depth 10), [Text.UTF8Encoding]::new($false))
+    }
+    function Get-FragHook($h, [string]$script) {
+        foreach ($ev in $h.hooks.PSObject.Properties) { foreach ($g in @($ev.Value)) { foreach ($x in @($g.hooks)) { if ($x.command -match [regex]::Escape($script)) { return [pscustomobject]@{ group = $g; hook = $x; event = $ev.Name } } } } }
+    }
+
+    It-Should '正式的 claude-settings.json 通過（前提）' {
+        New-CleanScratch | Out-Null
+        New-ScratchFragment
+        try {
+            $r = Invoke-Lint @{ ClaudeFragment = $ScratchFragment }
+            Assert-Equal 0 $r.exit "stderr: $($r.stderr)"
+        } finally { Remove-Item $Scratch -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    $cases = @(
+        @{ name = 'handoff-lint 的 matcher 攔不到 SendMessage（修正輪交回原本那個 implementer 就不查了）'; rule = 'claude-hook-matcher-misses-tool'
+           mutate = { param($h) (Get-FragHook $h 'handoff-lint.ps1').group.matcher = 'Agent|Task' } }
+        @{ name = 'gate 的 matcher 攔不到 PowerShell（Windows 上的主要 shell）'; rule = 'claude-hook-matcher-misses-tool'
+           mutate = { param($h) (Get-FragHook $h 'guideline-gate.ps1').group.matcher = 'Edit|Write|Bash' } }
+        @{ name = '沒有宣告 shell: powershell（Git Bash／sh 跑 PowerShell 的寫法，每次都只報錯）'; rule = 'claude-hook-shell'
+           mutate = { param($h) (Get-FragHook $h 'dlp-gate.ps1').hook.PSObject.Properties.Remove('shell') } }
+        @{ name = '沒有以 exit $LASTEXITCODE 結尾'; rule = 'claude-hook-exit-code'
+           mutate = { param($h) $x = (Get-FragHook $h 'build-check.ps1').hook; $x.command = $x.command -replace ';\s*exit \$LASTEXITCODE$', '' } }
+        @{ name = '沒有繞過執行原則'; rule = 'claude-hook-execution-policy'
+           mutate = { param($h) $x = (Get-FragHook $h 'handoff-lint.ps1').hook; $x.command = $x.command -replace "\`$env:PSExecutionPolicyPreference='Bypass'; ", '' } }
+        @{ name = '又起了一個 pwsh（每次工具呼叫多付一次冷啟動）'; rule = 'claude-hook-nested-pwsh'
+           mutate = { param($h) $x = (Get-FragHook $h 'dlp-gate.ps1').hook; $x.command = "`$env:PSExecutionPolicyPreference='Bypass'; pwsh -NoProfile -File ./.codex/scripts/dlp-gate.ps1; & ./.codex/scripts/dlp-gate.ps1; exit `$LASTEXITCODE" } }
+        @{ name = '少了一支 gate（build-check 只有用 Codex 的人有）'; rule = 'claude-hook-missing'
+           mutate = { param($h) $h.hooks.PostToolUse = @($h.hooks.PostToolUse | Where-Object { -not (@($_.hooks) | Where-Object { $_.command -match 'build-check' }) }) } }
+        @{ name = '指到不存在的腳本'; rule = 'claude-hook-script-missing'
+           mutate = { param($h) $x = (Get-FragHook $h 'guideline-gate.ps1').hook; $x.command = $x.command -replace 'guideline-gate\.ps1', 'guideline-gates.ps1' } }
+    )
+    foreach ($c in $cases) {
+        It-Should "$($c.name) → 紅燈（$($c.rule)）" {
+            New-CleanScratch | Out-Null
+            New-ScratchFragment $c.mutate
+            try {
+                $r = Invoke-Lint @{ ClaudeFragment = $ScratchFragment }
+                Assert-Equal 2 $r.exit "弄壞了卻通過：$($c.name)"
+                Assert-Match $c.rule $r.stderr
+            } finally { Remove-Item $Scratch -Recurse -Force -ErrorAction SilentlyContinue }
+        }
     }
 }

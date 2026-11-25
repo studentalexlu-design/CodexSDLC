@@ -332,6 +332,55 @@ function New-CodexPatch {
     return $sb.ToString()
 }
 
+# Claude Code 2.1.330 實測的 hook payload 形狀（2026-11-23：在 lab 專案裡跑 headless `claude -p`，hook 把 stdin 原樣存檔，
+# 見 docs/claude-code-plan.md「lab」）。只換掉會洩漏本機資訊的值（session id、transcript 路徑）；欄位名、順序與巢狀照錄。
+# Claude Code 那邊的 gate 測試一律用這個形狀，理由同上面那一個。
+#
+#   Agent       → tool_input = { description, prompt, subagent_type, run_in_background }
+#   SendMessage → tool_input = { to, summary, message, type, recipient, recipient_kind, content }（PreToolUse；content 是 message 的前一段加「…」）
+#   Write       → tool_input = { file_path（絕對路徑，Windows 是反斜線）, content }
+#   Edit        → tool_input = { file_path, old_string, new_string, replace_all }
+#   Bash／PowerShell → tool_input = { command }（模型給 Bash 的常是 `cd "<專案根>" && …`）
+# 子代理裡的呼叫多 agent_id 與 agent_type（= 子代理定義的 name）。PostToolUse 多 tool_response 與 duration_ms。
+function New-ClaudeHookPayload {
+    param([string]$Event = 'PostToolUse', [string]$Tool = 'Write', [Collections.IDictionary]$ToolInput = [ordered]@{}, [string]$AgentType, $ToolResponse)
+    $p = [ordered]@{
+        session_id      = 'd8be8132-5b0b-41e4-99df-000000000000'
+        transcript_path = 'C:\Users\dev\.claude\projects\C--work-shop\d8be8132-5b0b-41e4-99df-000000000000.jsonl'
+        cwd             = (Get-Location).Path
+        prompt_id       = '3e13e95d-2668-42f0-8cb9-000000000000'
+        permission_mode = 'acceptEdits'
+    }
+    if ($AgentType) { $p['agent_id'] = 'ae5ceeea000b084b5'; $p['agent_type'] = $AgentType }
+    $p['effort'] = [ordered]@{ level = 'medium' }
+    $p['hook_event_name'] = $Event
+    $p['tool_name'] = $Tool
+    $p['tool_input'] = $ToolInput
+    if ($Event -eq 'PostToolUse') {
+        if ($null -eq $ToolResponse) {
+            $ToolResponse = switch ($Tool) {
+                'Write' { [ordered]@{ type = 'create'; filePath = $ToolInput['file_path']; content = $ToolInput['content']; structuredPatch = @(); originalFile = $null; userModified = $false } }
+                'Edit'  { [ordered]@{ filePath = $ToolInput['file_path']; oldString = $ToolInput['old_string']; newString = $ToolInput['new_string']; originalFile = ''; structuredPatch = @(); userModified = $false; replaceAll = $false } }
+                default { [ordered]@{ stdout = ''; stderr = ''; interrupted = $false; isImage = $false } }
+            }
+        }
+        $p['tool_response'] = $ToolResponse
+    }
+    $p['tool_use_id'] = 'toolu_01YBmRPUxxRsZwFupG8YUAoi'
+    if ($Event -eq 'PostToolUse') { $p['duration_ms'] = 30 }
+    return ($p | ConvertTo-Json -Depth 8 -Compress)
+}
+
+# Claude Code 給的 file_path 是絕對路徑（Windows 上整條都是反斜線）。
+function Get-ClaudePath([string]$rel) { return [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $rel)) }
+function New-ClaudeWrite([string]$rel, [string]$content = 'x') { return [ordered]@{ file_path = (Get-ClaudePath $rel); content = $content } }
+function New-ClaudeEdit([string]$rel, [string]$old = 'old', [string]$new = 'new') { return [ordered]@{ file_path = (Get-ClaudePath $rel); old_string = $old; new_string = $new; replace_all = $false } }
+function New-ClaudeAgentCall([string]$prompt, [string]$type = 'implementer') { return [ordered]@{ description = 'Implement feature'; prompt = $prompt; subagent_type = $type; run_in_background = $false } }
+function New-ClaudeSendMessage([string]$message, [string]$to = 'ae5ceeea000b084b5') {
+    $preview = if ($message.Length -gt 40) { $message.Substring(0, 40) + '…' } else { $message }
+    return [ordered]@{ to = $to; summary = 'Round fix message to implementer'; message = $message; type = 'message'; recipient = $to; recipient_kind = 'agent'; content = $preview }
+}
+
 # --- 載入所有測試檔 ---
 # 部分測試要在 bdd-docs/ 底下建暫存檔才驗得到 hook 的路徑判定。
 # bdd-docs/ 是目標專案的執行期產物，在本 repo 必須不存在 —— 測試建了就要收乾淨，

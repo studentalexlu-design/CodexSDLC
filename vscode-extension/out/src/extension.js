@@ -1381,7 +1381,7 @@ class Cockpit {
         const merge = d.needsMerge.length > 0;
         const headline = (merge
             ? `裝好了 ${d.version}，但 ${d.needsMerge.join('、')} 你已經有一份 —— 沒有覆蓋，新版寫成 .new。合併之前整套流程不會啟動。`
-            : `裝好了 ${d.version}（${d.written} 個檔）。在專案裡開 Codex，直接說你要什麼即可。`) + (d.trust ? ` ${trustSentence(d.trust)}` : '');
+            : `裝好了 ${d.version}（${d.written} 個檔）。在專案裡開 Codex 或 Claude Code，直接說你要什麼即可。`) + (d.trust ? ` ${trustSentence(d.trust)}` : '');
         const chosen = merge || trustBad
             ? await vscode.window.showWarningMessage(headline, ...actions)
             : await vscode.window.showInformationMessage(headline, ...actions);

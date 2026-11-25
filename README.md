@@ -1,19 +1,21 @@
 # CodexSDLC
 
-供 **Codex CLI** 使用的 SDLC 工作流：需求 → 分析 → 定案 → test-first 實作 → 獨立審核 → 交付。本 repo 僅含工作流的設定與腳本。
+供 **Codex** 與 **Claude Code** 使用的 SDLC 工作流：需求 → 分析 → 定案 → test-first 實作 → 獨立審核 → 交付。本 repo 僅含工作流的設定與腳本。
+
+兩種工具各自都能跑完整條流程，同一個 repo 裡可以混用（有人用 Codex、有人用 Claude Code），`bdd-docs/` 的產出兩邊接得上。規則只有一份：Claude Code 讀的子代理與 skills 由 `.codex/agents/` 與 `.agents/skills/` 產生。發佈物有兩份：`codex-sdlc-{版本}.zip` 只有 Codex，`codex-sdlc-{版本}-claude.zip` 加上 Claude Code。
 
 ## 需求
 
 | 項目 | 用途 |
 | --- | --- |
-| Codex（CLI 或 VS Code 擴充，已驗證 0.154） | 載入 hooks 與 agent 定義 |
+| Codex（CLI 或 VS Code 擴充，已驗證 0.154）或 Claude Code（已驗證 2.1.330） | 擇一即可；載入 hooks 與 agent 定義 |
 | PowerShell 7（`pwsh`） | 強制層腳本；缺少時 hook 不執行且無提示 |
 | git（位於 Codex 的 PATH） | 比對既有 scenario、判斷系統地圖是否過期 |
 | 唯讀 DB MCP server | 僅查詢 live DB 時 |
 
 ## 安裝
 
-1. 將 `codex-sdlc-{版本}.zip` 解壓至專案以外的目錄，執行：
+1. 將 `codex-sdlc-{版本}.zip`（有人用 Claude Code 就用 `codex-sdlc-{版本}-claude.zip`）解壓至專案以外的目錄，執行：
 
    ```powershell
    pwsh <解壓目錄>/.codex/scripts/sdlc.ps1 install -Target <專案路徑>
@@ -28,11 +30,14 @@
    - `PATH` 上沒有 `codex` 時，改用 OpenAI VS Code 擴充內附的 `codex`；仍找不到時加 `-CodexPath <codex 完整路徑>`。
    - 組織政策僅允許管理員部署的 hooks（`allow_managed_hooks_only`）時不會出現此畫面：請管理員部署 `sdlc.ps1 managed-hooks -OutDir <資料夾>` 產生的腳本與 `requirements.toml` 片段。管理員不部署時，見「[組織政策不允許專案 hooks](#組織政策不允許專案-hooks)」。
 3. **檢查**：`pwsh .codex/scripts/sdlc.ps1 doctor`；確認 hooks 信任狀態加 `-CheckHookTrust`。
-4. **使用**：於專案中啟動 Codex，直接描述需求。每個需求請開新對話。
+4. **使用**：於專案中啟動 Codex 或 Claude Code，直接描述需求。每個需求請開新對話。
+5. **Claude Code**：用 `-claude.zip` 那一份安裝（只有 Codex 的 zip 不碰 Claude Code 的任何檔），不必另外信任 hooks —— 第一次在專案開 Claude Code 時信任資料夾即可。裝的是：`.claude/agents/`（三個子代理）、`.claude/skills/`、`CLAUDE.md` 末尾一段受管理的區塊（匯入 `AGENTS.md`；Claude Code 有 `CLAUDE.md` 時不讀 `AGENTS.md`），以及 `.claude/settings.json` 的四支 hook 與唯讀腳本的免確認規則。兩個檔原有的內容不動；已有同名的子代理或 skill 時不覆蓋並列出來。
 
 ```
 <專案>/
 ├── .codex/ .agents/ AGENTS.md   工具檔，升級時覆蓋
+├── .claude/agents/ .claude/skills/   Claude Code 用，由上面產生，升級時覆蓋
+├── CLAUDE.md .claude/settings.json  你的檔；只管其中一段區塊與四支 hook
 ├── guidelines/                  團隊規範（選用，升級不覆蓋）
 ├── sdlc.config.json             agent 設定
 └── bdd-docs/                    流程產出
@@ -55,6 +60,30 @@
 - 審核修正輪有上限；同一檔的必修修過兩輪仍在，交回使用者決定。
 - 修法有幾種、使用者看到的結果不同時，審核標成 `[需決定]`，由使用者選定修法才進修正輪。
 - 改動之前就有的問題不算這次的發現，記進 `bdd-docs/known-issues.md`，之後的需求分析時會看到。
+
+## 中大型系統：系統入口
+
+整個系統、新的子系統、或要重切服務邊界時，先定架構再切成 feature。叫用 skill `$system-design`，或在需求開頭明講「這是新系統」。orchestrator 不會自己判斷規模；① 起草時覺得像一整個系統，只會多問一題要不要改走這裡。
+
+| 步驟 | 內容 | 執行者 |
+| --- | --- | --- |
+| S1 範圍 | 角色、主要流程、外部系統、不做的（先起草給你改） | orchestrator |
+| S2 品質屬性 | 尖峰量、可用性、延遲、一致性、法規、部署、團隊，用實例問 | orchestrator |
+| S3 架構選項 | 2–4 個 C2 選項，各附品質屬性怎麼滿足、成本、不可逆的地方 | `sa-analyst`（`architect`） |
+| S4 定案 | 選定後寫 Container 表與 ADR | 使用者確認、`sa-analyst` 寫 |
+| S5 切 feature | backlog：第一項 walking skeleton、橫切的事另列、依賴排序 | orchestrator，使用者確認 |
+
+產出在 `bdd-docs/architecture/`（`system-brief.md`、`options.md`、`c2-containers.md`、`adr/`、`backlog.md`）。之後每個 feature 開新對話，說「做 backlog 的 {feature-id}」：
+
+- ① 不重問已定的範圍與品質屬性；依賴還沒交付會先告訴你。沒說「做 backlog 的」也行：門口列既有需求時會連 backlog 一起列，像其中一項就問你是不是它。
+- ② 的做法要守 ADR 與 container 邊界，違反的照樣列出來、標明「要先改架構」；`spec.md` 多一行「架構」，`implementer` 照它做、`reviewer` 照它審。
+- `delivery-check` 核對那一行：適用的 ADR 都列了、沒寫著「違反」，而且這次改過的檔落到的 container 都列了（照 Container 表的「程式位置」對）。第一個建某個 container 的 feature 交付時，orchestrator 會把那一格補成真的目錄。
+- 不是 backlog 的需求、bug 修復也一樣有那一行：`architecture-check.ps1 -Files {要改的檔}` 算出來。
+- 做到一半發現架構不成立 → 先問你：小改（一份 ADR、一列 container）在 feature 裡改，大改回系統入口。
+- 已經有架構時再叫用 `$system-design`（重切邊界）是改、不是重寫：只排變動的部分，被改掉的 ADR 標成取代，已開工的 backlog 項照原 id 留著。
+- 看進度：`pwsh .codex/scripts/architecture-check.ps1`，列出每一項的狀態與可以開工的（狀態由每項的 `spec.md` 推出來，backlog 不記進度）。
+
+限制：既有系統的盤點（repo 之間現在怎麼串）還沒支援，遇到既有程式會明講沒盤點；C2 是止點，不畫 container 內部的元件。「這次改過的檔」是 git 相對 HEAD 的改動：前一個 feature 還沒 commit，它的檔也會算進來。
 
 ## 前後端分離
 
@@ -89,6 +118,7 @@
 | `bdd-docs/{feature-id}/evidence/`、`contract/` | 經核准的 DB 盤點、對外契約 |
 | `bdd-docs/project-map.md` | 系統地圖與領域詞彙 |
 | `bdd-docs/known-issues.md` | 審核與實作時發現、不在當時範圍的既有問題 |
+| `bdd-docs/architecture/` | 系統入口的範圍、架構選項、C2、ADR 與 backlog |
 | `bdd-docs/.sdlc/` | 升級基準線與備份（勿刪） |
 | `bdd-docs/.cache/` | 索引快取（可刪） |
 
@@ -100,7 +130,7 @@
 
 | 鍵 | 預設 | 說明 |
 | --- | --- | --- |
-| `agents.<名稱>.model`／`.effort` | `inherit` | 可用值見 `sdlc.ps1 models`（問這台的 `codex`：`PATH` 上的，沒有就用 OpenAI VS Code 擴充內附的） |
+| `agents.<名稱>.model`／`.effort` | `inherit` | 可用值見 `sdlc.ps1 models`（問這台的 `codex`：`PATH` 上的，沒有就用 OpenAI VS Code 擴充內附的）。只作用於 Codex；Claude Code 的子代理一律跟主對話同一個模型 |
 | `review.maxRounds` | `3` | 審核修正輪上限（1–5） |
 | `update.check`／`update.source` | `daily`／安裝時帶入 | 更新檢查與來源 |
 
@@ -156,7 +186,7 @@ pwsh .codex/scripts/sdlc.ps1 lab -Report -Target <該資料夾>  # 做完之後�
 
 ## VS Code extension（選用）
 
-設定面板、狀態列與 Problems 標示；詳見 [vscode-extension/README.md](vscode-extension/README.md)。
+設定面板、狀態列與 Problems 標示；詳見 [vscode-extension/README.md](vscode-extension/README.md)。5.1.0 起發佈物不附 vsix，要用的話由維護者以 `pack -WithExtension` 產生。
 
 ## 升級
 
@@ -165,6 +195,7 @@ pwsh <新版目錄>/.codex/scripts/sdlc.ps1 update -Target <專案路徑>   # -P
 ```
 
 - 使用者改過的工具檔先備份至 `bdd-docs/.sdlc/backup-{舊版}/`；`guidelines/` 不變動。
+- 裝過 Claude Code 那半的專案用 `-claude.zip` 那一份升級；拿只有 Codex 的 zip 會被擋下（`fetch` 會替這種專案挑對的那一份）。
 - `hooks.json` 變更後須重新信任：`update` 加 `-TrustHooks`，或事後執行 `trust-hooks`。變更內容見 `sdlc.ps1 whatsnew` 或 [CHANGELOG.md](CHANGELOG.md)。
 - `update.source` 格式：`https://github.com/<owner>/<repo>`、`https://gitlab.com/<group>/<project>`，或 `gitea:<url>`／`gitlab:<url>`／`github:<url>`。私有 repo 的 token 置於 `CODEX_SDLC_TOKEN_<主機>`。
 
@@ -175,6 +206,9 @@ pwsh <新版目錄>/.codex/scripts/sdlc.ps1 update -Target <專案路徑>   # -P
 | 違規內容未被阻擋，或顯示「hooks 沒在跑」 | 執行 `trust-hooks`（extension：「在 Codex 信任 hooks」）；以 `doctor -CheckHookTrust` 確認。已開啟的 Codex 對話須開新對話 |
 | `trust-hooks` 回報 `project-untrusted` | Codex 認定的專案根不是此目錄（例如位於另一個 git repo 內）；於該目錄以終端機啟動 `codex` 依提示信任 |
 | 未出現「Hooks need review」、`doctor` 回報 `allow_managed_hooks_only` | 組織政策所致；由管理員部署 `managed-hooks` 的產出，或執行 `git-hooks`（見「組織政策不允許專案 hooks」） |
+| Claude Code 違規內容未被阻擋 | 在 Claude Code 執行 `/hooks` 確認四支在；`.claude/settings.json` 有註解時 `install`／`update` 不改它，照 `.codex/bdd-workflow/claude-settings.json` 手動併；`doctor` 檢查其餘 |
+| `install`／`update`：某個 `.claude/…` 是你自己的 | 已有同名的子代理或 skill，未覆蓋；Claude Code 會用你的那一份，改名後再升級 |
+| `agent-lint`：`claude-file-drift`／`claude-md-block-missing`／`claude-hooks-missing` | Claude Code 那半跟來源對不上；規則改在 `.codex/agents/`、`.agents/skills/`，再執行 `sdlc.ps1 apply` |
 | commit 被擋：`[commit-check]` | 依列出的項目修正後重新 `git add` |
 | `gherkin-check`：找不到 scenario 的測試 | 確認 step 已繫結、結果檔為全套測試；手動測試者標 `@manual` |
 | `gherkin-check`：結果檔比改過的檔舊 | 重跑測試 |

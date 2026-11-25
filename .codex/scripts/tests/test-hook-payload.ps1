@@ -242,6 +242,111 @@ Describe-Suite 'hook payload / 不是這次寫的檔就不要掃' {
     }
 }
 
+# Claude Code 的寫檔工具跟 Codex 的 apply_patch 形狀完全不同：路徑在 tool_input.file_path、是絕對路徑（Windows 上是反斜線），
+# 檔案內容整段在 content／old_string／new_string 裡。shell 有兩個：Bash 與 PowerShell（Windows 上 PowerShell 是主要的那個）。
+# 下面每一條都用 New-ClaudeHookPayload（run-tests.ps1，2.1.330 實測的形狀）。
+Describe-Suite 'hook payload / Claude Code 的 Edit、Write 與 PowerShell（2.1.330 實測的形狀）' {
+
+    It-Should 'dlp-gate：Write 進 bdd-docs/（絕對路徑）的 email 被阻斷' {
+        $d = "bdd-docs/hp-$(New-HpId)"
+        New-HpFile "$d/notes.md" "客戶 carol@contoso.com 反映結帳失敗`n"
+        try {
+            $r = Invoke-Script $DlpGate -Stdin (New-ClaudeHookPayload -Tool 'Write' -ToolInput (New-ClaudeWrite "$d/notes.md" "客戶 carol@contoso.com 反映結帳失敗`n"))
+            Assert-Equal 2 $r.exit "Claude Code 的 Write 寫進 bdd-docs/ 的 email 沒被擋；stderr: $($r.stderr)"
+            Assert-True ($r.stderr -notmatch 'carol') '阻斷訊息洩漏了命中的原始值'
+        } finally { Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should 'dlp-gate：子代理的 Edit（payload 帶 agent_type）同樣被阻斷' {
+        $d = "bdd-docs/hp-$(New-HpId)"
+        New-HpFile "$d/spec.md" "Server=db01;Initial Catalog=Orders;`n"
+        try {
+            $r = Invoke-Script $DlpGate -Stdin (New-ClaudeHookPayload -Tool 'Edit' -AgentType 'implementer' -ToolInput (New-ClaudeEdit "$d/spec.md" 'x' 'Server=db01;Initial Catalog=Orders;'))
+            Assert-Equal 2 $r.exit '子代理寫的檔沒被掃 —— implementer 是寫最多檔的那一個'
+        } finally { Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should 'guideline-gate：Write 寫出 block 規則命中的 .sql 被阻斷，訊息帶相對路徑的檔:行' {
+        $d = "hp-src-$(New-HpId)"; $rules = New-HpRules
+        New-HpFile "$d/q.sql" "SELECT Id FROM T WITH (NOLOCK)`n"
+        try {
+            $r = Invoke-Script $GlGate -Stdin (New-ClaudeHookPayload -Tool 'Write' -ToolInput (New-ClaudeWrite "$d/q.sql" "SELECT Id FROM T WITH (NOLOCK)`n")) -Params @{ RulesFile = $rules }
+            Assert-Equal 2 $r.exit "Write 寫出的 NOLOCK 沒被擋；stderr: $($r.stderr)"
+            Assert-Match "$d/q\.sql:1" $r.stderr
+        } finally { Remove-Item $d, $rules -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should 'guideline-gate：Write 的內容裡引號包著的檔名不是這次寫的檔' {
+        # 改版前的通用抽法會走遍 tool_input 的每個字串：C# 裡的 "…/legacy.sql" 被當成寫過的檔，
+        # 拿團隊規範去擋一個 agent 根本沒碰過的舊檔 —— 假阻斷，而且修不掉。
+        $d = "hp-src-$(New-HpId)"; $rules = New-HpRules
+        New-HpFile "$d/legacy.sql" "SELECT Id FROM T WITH (NOLOCK)`n"
+        Set-HpOld "$d/legacy.sql"
+        $code = "class Repo { const string F = `"$d/legacy.sql`"; }`n"
+        New-HpFile "$d/Repo.cs" $code
+        try {
+            $r = Invoke-Script $GlGate -Stdin (New-ClaudeHookPayload -Tool 'Write' -ToolInput (New-ClaudeWrite "$d/Repo.cs" $code)) -Params @{ RulesFile = $rules }
+            Assert-Equal 0 $r.exit "Write 內容裡的字串被當成路徑掃了；stderr: $($r.stderr)"
+        } finally { Remove-Item $d, $rules -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should 'guideline-gate：Edit 的 old_string／new_string 裡的檔名也不是' {
+        $d = "hp-src-$(New-HpId)"; $rules = New-HpRules
+        New-HpFile "$d/legacy.sql" "SELECT Id FROM T WITH (NOLOCK)`n"
+        Set-HpOld "$d/legacy.sql"
+        New-HpFile "$d/Repo.cs" "class Repo { const string F = `"$d/legacy.sql`"; }`n"
+        try {
+            $edit = New-ClaudeEdit "$d/Repo.cs" 'class Repo {' "class Repo { // 讀 `"$d/legacy.sql`""
+            $r = Invoke-Script $GlGate -Stdin (New-ClaudeHookPayload -Tool 'Edit' -ToolInput $edit) -Params @{ RulesFile = $rules }
+            Assert-Equal 0 $r.exit "Edit 的字串被當成路徑掃了；stderr: $($r.stderr)"
+        } finally { Remove-Item $d, $rules -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should 'guideline-gate：PowerShell 工具只是讀一個不合規範的舊檔 → 不擋' {
+        # Windows 上 PowerShell 是 Claude Code 的主要 shell。不跟 Bash 一樣篩新鮮度，sa-analyst 讀一次舊檔就被叫去改它。
+        $d = "hp-src-$(New-HpId)"; $rules = New-HpRules
+        New-HpFile "$d/report.sql" "SELECT o.Id FROM Orders o WITH (NOLOCK) WHERE o.Status = 2`n"
+        Set-HpOld "$d/report.sql"
+        try {
+            $r = Invoke-Script $GlGate -Stdin (New-ClaudeHookPayload -Tool 'PowerShell' -AgentType 'sa-analyst' -ToolInput ([ordered]@{ command = "Get-Content -Path '$d/report.sql'" })) -Params @{ RulesFile = $rules }
+            Assert-Equal 0 $r.exit "PowerShell 讀舊檔被當成寫檔擋下了；stderr: $($r.stderr)"
+        } finally { Remove-Item $d, $rules -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should 'guideline-gate：PowerShell 工具剛寫出的檔 → 照樣擋' {
+        $d = "hp-src-$(New-HpId)"; $rules = New-HpRules
+        New-HpFile "$d/report.sql" "SELECT o.Id FROM Orders o WITH (NOLOCK)`n"
+        try {
+            $r = Invoke-Script $GlGate -Stdin (New-ClaudeHookPayload -Tool 'PowerShell' -ToolInput ([ordered]@{ command = "Set-Content -Path '$d/report.sql' -Value `$sql" })) -Params @{ RulesFile = $rules }
+            Assert-Equal 2 $r.exit 'PowerShell 剛寫的檔沒被掃'
+        } finally { Remove-Item $d, $rules -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '模型給 Bash 的 cd "<專案根>" && … 寫法照樣掃得到（dlp-gate 的裸路徑、guideline-gate 的引號路徑）' {
+        # lab 裡子代理送出的就是這個形狀：cd "C:/…/專案根" && echo bash > bdd-docs/lab/b.txt。
+        # 專案根那段在引號裡、像一個路徑 —— 它是目錄，新鮮度那一關會把它篩掉，不能讓它把真的檔擠掉。
+        $root = (Get-Location).Path -replace '\\', '/'
+        $d = "bdd-docs/hp-$(New-HpId)"
+        New-HpFile "$d/notes.md" "聯絡人 erin@contoso.com`n"
+        $s = "hp-src-$(New-HpId)"; $rules = New-HpRules
+        New-HpFile "$s/q.sql" "SELECT Id FROM T WITH (NOLOCK)`n"
+        try {
+            $r = Invoke-Script $DlpGate -Stdin (New-ClaudeHookPayload -Tool 'Bash' -ToolInput ([ordered]@{ command = "cd `"$root`" && echo x > $d/notes.md" }))
+            Assert-Equal 2 $r.exit "Bash 寫進 bdd-docs/ 的檔沒被掃；stderr: $($r.stderr)"
+            $r = Invoke-Script $GlGate -Stdin (New-ClaudeHookPayload -Tool 'Bash' -ToolInput ([ordered]@{ command = "cd `"$root`" && cp x.sql `"$s/q.sql`"" })) -Params @{ RulesFile = $rules }
+            Assert-Equal 2 $r.exit "Bash 寫的 .sql 沒被掃；stderr: $($r.stderr)"
+        } finally { Remove-Item $d, $s, $rules -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should 'build-check：Edit 改 .cs（絕對路徑）會觸發 build；bdd-docs/ 底下的不會' {
+        $r = Invoke-Script $Build -Stdin (New-ClaudeHookPayload -Tool 'Edit' -ToolInput (New-ClaudeEdit 'src/Orders/OrderService.cs')) -Params @{ WhatIfPaths = $true }
+        Assert-Match 'triggering=1' $r.stdout "Claude Code 的 Edit 改了 production code 卻不 build；stdout: $($r.stdout)"
+        Assert-Match 'OrderService\.cs' $r.stdout
+        $r = Invoke-Script $Build -Stdin (New-ClaudeHookPayload -Tool 'Write' -ToolInput (New-ClaudeWrite 'bdd-docs/f1/sample.cs')) -Params @{ WhatIfPaths = $true }
+        Assert-Match 'triggering=0' $r.stdout
+    }
+}
+
 Describe-Suite 'hook payload / 三支 gate 的抽取邏輯逐字相同' {
 
     It-Should 'Read-HookPayload 在三支腳本裡逐字相同' {
@@ -441,7 +546,7 @@ Describe-Suite 'hook 編碼 / payload 與訊息一律 UTF-8' {
         $want = $null
         foreach ($s in @('.codex/scripts/handoff-lint.ps1', $DlpGate, $GlGate, $Build, '.codex/scripts/agent-lint.ps1', '.codex/scripts/sdlc.ps1', '.codex/scripts/tests/run-tests.ps1',
                                '.codex/scripts/repo-index.ps1', '.codex/scripts/sql-scan.ps1', '.codex/scripts/impact-scope.ps1', '.codex/scripts/dlp-residual-scan.ps1', '.codex/scripts/pack.ps1', '.codex/scripts/delivery-check.ps1', '.codex/scripts/commit-check.ps1',
-                               '.codex/scripts/component-match.ps1')) {
+                               '.codex/scripts/component-match.ps1', '.codex/scripts/architecture-check.ps1')) {
             $t = [IO.File]::ReadAllText((Join-Path (Get-Location) $s)) -replace "`r`n", "`n"
             $m = [regex]::Match($t, '(?s)\$Utf8NoBom = \[Text\.UTF8Encoding\]::new\(\$false\)\nif \(\[Console\]::IsOutputRedirected\).*?\n\}\n')
             Assert-True $m.Success "$s 沒有「標準 I/O」段落"

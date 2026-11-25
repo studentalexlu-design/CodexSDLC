@@ -1,6 +1,8 @@
 # handoff-lint.ps1
 # 在 subagent spawn 前機械強制 handoff contract。把 prompt 裡的「規則」變成「保證」。
 #
+# v5.1.0 起 Claude Code 那邊攔的是 Agent（委派）與 SendMessage（交回原本那個子代理），規則跟 Codex 一模一樣（第 5 項除外，見那一段）。
+#
 # v4.13.0 起也攔 send_input（Codex 0.162.1 的 tool_name 是 `multi_agent_v1send_input`）：修正輪改成把修正交回
 # 原本那個 implementer，那則訊息不經過這裡的話，修正輪上限與禁用 payload 就擋不到。規則：
 #   send_input 的訊息**帶了 `mode:`** → 就是一次 handoff，檢查跟 spawn 一模一樣（mode: fix 要 round、spec.md 路徑、受上限）；
@@ -146,8 +148,11 @@ try {
     if ($doc -is [pscustomobject] -and $doc.PSObject.Properties['tool_name']) { $toolName = [string]$doc.tool_name }
 } catch { }
 Write-HookHeartbeat $hookEvent 'handoff-lint'
-$isSendInput = $toolName -match 'send_input'
-$verb = if ($isSendInput) { 'send_input' } else { 'spawn' }
+# Claude Code（2.1.330 實測）：委派是 Agent（舊版叫 Task），交回原本那個子代理是 SendMessage（訊息在 tool_input.message）。
+# SendMessage 跟 Codex 的 send_input 是同一件事：帶 `mode:` 就是一次 handoff，沒帶是追問。
+$isClaude    = $toolName -cin @('Agent', 'Task', 'SendMessage')
+$isSendInput = $toolName -match 'send_input' -or $toolName -ceq 'SendMessage'
+$verb = if ($toolName -ceq 'SendMessage') { 'SendMessage' } elseif ($isSendInput) { 'send_input' } elseif ($isClaude) { 'Agent' } else { 'spawn' }
 
 # ---- 修正輪上限：使用者在 sdlc.config.json 的 review.maxRounds 決定 ----
 # 由這支 hook **每次現讀**，不寫進 hooks.json：hook 指令一改，Codex 會把那條 hook 標成「改過、待重審」，
@@ -304,7 +309,7 @@ if ($modes -contains 'fix') {
         $violations += [pscustomobject]@{
             rule = 'review-loop-exceeded'
             detail = "round=$round > 上限 $MaxReviewRounds（$roundsSourceText）"
-            fix = '停止修正迴圈，以 Codex user confirmation 交回使用者裁定（接受現版本／指定重點跑最後一輪／暫停）'
+            fix = '停止修正迴圈，交回使用者裁定（接受現版本／指定重點跑最後一輪／暫停）'
         }
     }
 }
@@ -347,7 +352,7 @@ if ($modes -contains 'fix' -and $null -ne $round -and $round -le $MaxReviewRound
                     $violations += [pscustomobject]@{
                         rule = 'review-item-stuck'
                         detail = "同一個檔的 [必修] 修了兩輪還在：$($stuck -join '；')"
-                        fix = '不要再原樣交回 implementer。以 Codex user confirmation 交回使用者裁定：換做法（回 ③ 改做法或驗收條件）／接受不修（寫進交付的殘留風險）／仍要再修一輪 → 他選了再修，handoff 的 meta 加一行 stuck-approved: yes 再送'
+                        fix = '不要再原樣交回 implementer。交回使用者裁定：換做法（回 ③ 改做法或驗收條件）／接受不修（寫進交付的殘留風險）／仍要再修一輪 → 他選了再修，handoff 的 meta 加一行 stuck-approved: yes 再送'
                     }
                 }
                 $ordered = [ordered]@{}
@@ -378,7 +383,7 @@ if ($modes -contains 'fix') {
                     $violations += [pscustomobject]@{
                         rule = 'review-decision-pending'
                         detail = "$drev 有 [需決定]，handoff 沒帶使用者的選擇：$($undecided -join '、')"
-                        fix = '先以 Codex user confirmation 把那幾項的選項與推薦照 review.md 原文問使用者；他選了，handoff 的 meta 每項加一行 decision: {檔} —— {他選的}，並把選擇寫進 spec.md 的「需求決議」'
+                        fix = '先把那幾項的選項與推薦照 review.md 原文問使用者；他選了，handoff 的 meta 每項加一行 decision: {檔} —— {他選的}，並把選擇寫進 spec.md 的「需求決議」'
                     }
                 }
             }
@@ -407,7 +412,8 @@ foreach ($f in $forbidden) {
 #   effort：agent 定義釘的 ＞ spawn 參數；兩邊都沒有 = 跟主對話一樣，不判
 #   清單：sdlc.ps1 問過這台 Codex 之後留下的快取（doctor／set／apply／models 都會寫；位置同 sdlc.ps1 的 Get-SdlcStateDir）
 $modelNote = $null
-if (-not $isSendInput -and $doc -is [pscustomobject] -and $doc.PSObject.Properties['tool_input'] -and $doc.tool_input -is [pscustomobject]) {
+# 只判 Codex 的 spawn：Claude Code 的 Agent 沒有 agent_type，模型名也不是 Codex 清單裡的（第一期 Claude 那邊一律 inherit）。
+if (-not $isSendInput -and -not $isClaude -and $doc -is [pscustomobject] -and $doc.PSObject.Properties['tool_input'] -and $doc.tool_input -is [pscustomobject]) {
     try {
         $ti = $doc.tool_input
         $agentType = if ($ti.PSObject.Properties['agent_type']) { [string]$ti.agent_type } else { '' }
@@ -503,7 +509,7 @@ if ($modelNote) {
 # 沒有這一行，設成 5 時它照 AGENTS.md 的預設在第 3 輪停下（設定靜默無效），設成 2 時它會去試第 3 輪才被擋。
 if ($modes -contains 'fix' -and $null -ne $round) {
     $line = "[handoff-lint] 修正輪 $round／上限 $MaxReviewRounds（$roundsSourceText）"
-    if ($round -ge $MaxReviewRounds) { $line += ' —— 這是最後一輪：還 FAIL 就停下，以 Codex user confirmation 交回使用者裁定。' }
+    if ($round -ge $MaxReviewRounds) { $line += ' —— 這是最後一輪：還 FAIL 就停下，交回使用者裁定。' }
     $contextLines += $line
     if ($roundsProblem) {
         [Console]::Error.WriteLine("[Hook][handoff-lint] $roundsProblem")

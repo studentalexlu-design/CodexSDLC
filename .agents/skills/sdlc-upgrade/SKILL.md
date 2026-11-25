@@ -1,7 +1,7 @@
 ---
 name: sdlc-upgrade
 version: 1.0.0
-description: "Use when: 使用者要升級這套 Codex SDLC 工作流（「升級」「更新到新版」「裝 4.x.y」）。下載 → 列計畫 → 使用者確認 → 套用 → 收尾。"
+description: "Use when: 使用者要升級這套 SDLC 工作流（「升級」「更新到新版」「裝 4.x.y」）。下載 → 列計畫 → 使用者確認 → 套用 → 收尾。"
 ---
 
 # 升級這套工作流
@@ -11,7 +11,7 @@ description: "Use when: 使用者要升級這套 Codex SDLC 工作流（「升�
 
 ## 權限
 
-- 第 1 步要**連網**，第 4 步要寫 `.codex/` 與 `AGENTS.md` —— 沙箱多半會擋。被擋就以提升權限（escalated）重跑，理由寫「升級 Codex SDLC 工作流」。
+- 第 1 步要**連網**，第 4 步要寫 `.codex/` 與 `AGENTS.md` —— 沙箱或權限設定多半會擋。被擋就照你那個工具要權限（Codex：以提升權限（escalated）重跑；Claude Code：等他按允許），理由寫「升級 SDLC 工作流」。
 - 不能提升（approval 設成 never 之類）→ 不要繞，把那一行指令給使用者，請他自己在終端機跑，貼回輸出。
 
 ## 步驟
@@ -28,8 +28,8 @@ pwsh .codex/scripts/sdlc.ps1 fetch -Target . -Json
 
 | `remote.reason` | 跟使用者說 |
 |---|---|
-| `no-asset` | 發佈頁那一版沒有附 `codex-sdlc-<版本>.zip`（Gitea／GitHub 自動產生的 Source code 不算）。發佈的人要把 `pack.ps1` 產出的 zip 上傳成附件 |
-| `unreachable`／`download-failed` | 離線、逾時，或私有 repo 沒有設 `CODEX_SDLC_TOKEN_<主機>`（主機名大寫、非英數換成 `_`）。設完要重開 Codex／VS Code |
+| `no-asset` | 發佈頁那一版沒有附 `codex-sdlc-<版本>.zip`（Gitea／GitHub 自動產生的 Source code 不算；裝過 Claude Code 那半的專案要的是 `codex-sdlc-<版本>-claude.zip`）。發佈的人要把 `pack.ps1` 產出的兩份 zip 都上傳成附件 |
+| `unreachable`／`download-failed` | 離線、逾時，或私有 repo 沒有設 `CODEX_SDLC_TOKEN_<主機>`（主機名大寫、非英數換成 `_`）。設完要重開 Codex／Claude Code／VS Code |
 | `expand-failed`／`no-version-file`／`sha-mismatch` | 下載回來的東西不是一份完整的發佈物（常見：私有 repo 拿到的是登入頁、zip 多包了一層資料夾、解開改過再壓回去） |
 | `unsupported-source`／`no-source` | 更新來源沒設或寫法不對：`pwsh .codex/scripts/sdlc.ps1 set update.source=gitea:https://…` |
 
@@ -66,6 +66,7 @@ pwsh <path>/.codex/scripts/sdlc.ps1 update -Target . -Yes -Json
 **5. 收尾 —— 一次講完**
 
 - `data.from` → `data.to`；`data.backup` 有值就說備份在哪。
-- **這個對話還在用舊的 AGENTS.md** —— 新規則從下一個 Codex 對話才生效，請他開新對話再繼續原本的工作。
-- `data.hooksChanged` 為真 → hooks 要重新信任，不然強制層一條都不跑。請他**自己**在終端機跑 `pwsh .codex/scripts/sdlc.ps1 trust-hooks`（或在 VS Code extension 按「在 Codex 信任 hooks」），然後開新對話 —— 信任寫的是他的 `~/.codex/config.toml`，不要在這個對話裡替他跑。
+- **這個對話還在用舊的 AGENTS.md** —— 新規則從下一個對話才生效，請他開新對話再繼續原本的工作。
+- （Codex）`data.hooksChanged` 為真 → hooks 要重新信任，不然強制層一條都不跑。請他**自己**在終端機跑 `pwsh .codex/scripts/sdlc.ps1 trust-hooks`（或在 VS Code extension 按「在 Codex 信任 hooks」），然後開新對話 —— 信任寫的是他的 `~/.codex/config.toml`，不要在這個對話裡替他跑。
+- （Claude Code）`data.claude.settings` 是 `created`／`updated` → `.claude/settings.json` 的 hooks 換了：新的從下一個對話生效，第一次裝的話他開 Claude Code 時要信任這個資料夾。`data.claude.conflicts` 有值 → 把檔名原樣給他：那是他自己的同名子代理或 skill，沒有覆蓋，Claude Code 會用他的那一份 —— 請他改名或搬走，再升級一次。
 - `data.editor.mismatch` 為真且 `data.editor.vsix` 有值 → VS Code extension 還是舊版；給他 `code --install-extension "<vsix>" --force`，**問過才跑**（它是整台機器共用的），裝完要重新載入視窗。

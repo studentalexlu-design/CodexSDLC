@@ -1,7 +1,7 @@
 ---
 name: spec-authoring
-version: 1.2.0
-description: ③ 定案時 orchestrator 寫 bdd-docs/{feature-id}/spec.md 的格式。用於：寫 spec.md 的做法、改動範圍、資料表設計的指向、元件規範那一行與驗收條件、④ 分次委派時的「切片與沿用」、同一塊功能的第二次迭代、bug 修復或沒有行為變更時的驗收寫法
+version: 1.3.0
+description: ③ 定案時 orchestrator 寫 bdd-docs/{feature-id}/spec.md 的格式。用於：寫 spec.md 的做法、改動範圍、資料表設計的指向、元件規範與架構那兩行與驗收條件、④ 分次委派時的「切片與沿用」、同一塊功能的第二次迭代、bug 修復或沒有行為變更時的驗收寫法
 ---
 
 # spec.md 怎麼寫
@@ -60,6 +60,19 @@ description: ③ 定案時 orchestrator 寫 bdd-docs/{feature-id}/spec.md 的格
 - `implementer`／`reviewer` 讀的就是這一行列的檔：它們回報「元件規範漏列：{檔名}」→ 補進這一行，**在 ⑤ 之前**（`reviewer` 才會照它審）。這是補資訊，不是改核准範圍，不用重問核准。
 - 使用者換了做法 → 換成那個做法的那一行。
 
+## 架構：一行，只顯示
+
+有 `bdd-docs/architecture/c2-containers.md` 的專案（走過系統入口），選定做法的「架構：」那一行抄到做法底下，**去掉「符合」那一段**：
+
+```text
+- 架構：api、db；ADR-0001、ADR-0003
+```
+
+- 分號後列**適用的 ADR 全部**（格式與判法見 skill `architecture-design`）。`implementer`／`reviewer` 只讀這一行列的那幾份，`delivery-check` 會核對有沒有列齊、有沒有列到被取代的，以及**這次改過的檔落到的 container 有沒有都列**。
+- **沒有 `sa-analyst` 的那一行可抄**（② 跳過、你自己查的；bug 修復；純重構）→ 跑 `pwsh -NoProfile -File .codex/scripts/architecture-check.ps1 -Files {要改的檔，逗號分隔}`，抄它印的那一行（Container 表的「程式位置」還是「—」→ 改用 `-Containers {id}`）。**不要自己數 ADR。**
+- 做法寫的是「違反 ADR-NNNN，要先改架構」→ 不是抄過來就好：照 skill `system-design` 的「架構變更」先問他，改完寫新的 ADR 編號。那一行寫著「違反」，`delivery-check` 不放行。
+- ③ 只顯示、不另外問。迭代時寫在那一次的 `## 迭代 N` 底下 —— **每次迭代都要有自己的一行**（核對以最後一行為準；最後一次迭代底下沒有，`delivery-check` 會擋）。
+
 ## ④ 分次委派時：「切片與沿用」
 
 行為數 > 3、分次委派時，`spec.md` 多一節 `## 切片與沿用`，只有兩件事：
@@ -68,6 +81,8 @@ description: ③ 定案時 orchestrator 寫 bdd-docs/{feature-id}/spec.md 的格
 - **沿用** —— 前面幾片建立、後續必須沿用的東西：step 詞彙、共用 fixture／helper 的 path、已建立的介面。**每片回來就更新，下一片委派前它必須是最新的** —— 不然下一片會另造一套，step 措辭分岔斷的是 QA 的 repo。進度不寫進去。
 
 ## 兩個例外
+
+兩種都一樣：有 `c2-containers.md` 的專案，「架構」那一行照寫（照上面「沒有 `sa-analyst` 的那一行可抄」）。
 
 - **這次改動沒有可驗收的行為變更**（純重構、升套件、改設定）→ 驗收條件寫一行 DoD 就好；**「改動範圍」照寫**（「既有行為：無」）—— 重構改的全是既有檔，使用者最需要看的正是這一節。
 - **這是 bug 修復**（走「症狀清楚、原因不明」那個分支）→ 寫一行 `回歸測試：{path}::{測試名}`，那個測試就是驗收條件。**②″ 查到原 spec 的話，把它的「驗收層」那一行抄過來**。`implementer` 回了修法 → 照上面寫「改動範圍」（修法的檔:行、改前 → 改後），③ 拿它問；還沒找到原因時先不寫，它改 production code 之前會先回來報修法，那時補上再問。

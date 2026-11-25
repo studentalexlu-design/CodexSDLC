@@ -7,11 +7,17 @@
 # 打包前一定跑 agent-lint 與 fixture 測試，紅燈就不出貨：一份設定不一致的發佈物，
 # 症狀會落在**別人的**專案裡，而且通常是靜默的。
 #
+# 5.1.0 起出兩份 zip：
+#   dist/codex-sdlc-{version}.zip         只有 Codex 那半，跟以前一模一樣（sdlc.ps1 fetch 預設抓這一份）
+#   dist/codex-sdlc-{version}-claude.zip  同一份再加上 Claude Code 讀的檔（.claude/agents、.claude/skills），manifest 也列進去
+# Claude Code 那一份是從 staging 裡的 toml 與 skills 算出來的（lib/claude-code.ps1），來源只有一份。
+# 這個 repo 自己的 .claude/ 是維護者的 Claude Code 設定，兩份都不放。
+#
 # 打包時會把 agent toml 的 SDLC-TUNING 區塊清掉 —— 發佈物一律是原廠狀態。
 # 維護者在自己 repo 跑過 apply 之後那些區塊會留在工作區，跟著出貨就等於把
 # 維護者的調校偷渡進所有人的專案。
 #
-# repo 裡有 vscode-extension/ 時，出貨前也會 npm ci ＋ build ＋ 跑它自己的測試，產出 dist/codex-sdlc-{version}.vsix，
+# 5.1.0 起預設**不產生 vsix**；加 -WithExtension 才會。加了時，出貨前也會 npm ci ＋ build ＋ 跑它自己的測試，產出 dist/codex-sdlc-{version}.vsix，
 # 跟 zip 並排、在發佈頁上是各自的附件。zip 預設**不含** vsix：vsix 內附整份 payload，塞進 zip 等於同一份工作流帶兩次，
 # 而且升級工作流的人多半早就裝好 extension 了。要 zip 裡帶 editor/（給 install -WithEditor 用）就加 -VsixInZip。
 # 紅燈一樣不出貨。vsix **不進 manifest**：它不是工具那半、也不是使用者那半，是每台機器一份的編輯器外掛，
@@ -34,9 +40,10 @@ param(
     [string]$Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
     [string]$OutDir = 'dist',
     [switch]$SkipTests,
-    [switch]$SkipExtension,              # 不打包 VS Code extension（沒有 Node.js 的機器、或這一版不帶編輯器那一層）
-    [switch]$VsixInZip,                  # vsix 也放進 zip 的 editor/（install -WithEditor 才拿得到）；預設只放在 zip 旁邊
-    [string]$NpmRegistry,                # 另外產生 vsix 的 npm 發佈包，publishConfig.registry 指向這裡（例如 Nexus npm hosted）
+    [switch]$WithExtension,              # 也打包 VS Code extension（vsix）。5.1.0 起預設不產生
+    [switch]$SkipExtension,              # 不打包 VS Code extension（預設就不打包；留著給舊的指令，跟 -WithExtension 一起給時以它為準）
+    [switch]$VsixInZip,                  # vsix 也放進 zip 的 editor/（install -WithEditor 才拿得到）；要 -WithExtension
+    [string]$NpmRegistry,                # 另外產生 vsix 的 npm 發佈包，publishConfig.registry 指向這裡（例如 Nexus npm hosted）；要 -WithExtension
     [switch]$Json
 )
 
@@ -85,8 +92,9 @@ if ($version -notmatch '^\d+\.\d+\.\d+$') { Fail "contract-version 不是 semver
 # npm 發佈包的參數先驗：錯了不該讓維護者等完 lint、測試、vsix 才知道。
 # registry 是必填而不是發佈時再給 —— 套件名是沒有 scope 的 codex-sdlc，publishConfig 沒寫死的話，
 # 一句 npm publish 就會把內附整份 payload 的 vsix 發到公開的 npmjs.org，而且收不回來。
+if ($VsixInZip -and (-not $WithExtension -or $SkipExtension)) { Fail '-VsixInZip 要把 vsix 放進 zip —— 要加 -WithExtension（5.1.0 起預設不產生 vsix），也不能跟 -SkipExtension 一起用。' }
 if ($NpmRegistry) {
-    if ($SkipExtension) { Fail '-NpmRegistry 要包的是 vsix，跟 -SkipExtension 不能一起用。' }
+    if (-not $WithExtension -or $SkipExtension) { Fail '-NpmRegistry 要包的是 vsix —— 要加 -WithExtension（5.1.0 起預設不產生 vsix），也不能跟 -SkipExtension 一起用。' }
     if (-not (Test-Path (Join-Path $Root "$ExtensionDir/package.json"))) { Fail "-NpmRegistry 要包的是 vsix，但這個 repo 沒有 $ExtensionDir/。" }
     if ($NpmRegistry -notmatch '^https?://[^\s/]+') { Fail "-NpmRegistry 要是 registry 的網址（例如 https://nexus.example/repository/npm-hosted/），收到：$NpmRegistry" }
     if (-not $NpmRegistry.EndsWith('/')) { $NpmRegistry += '/' }
@@ -145,15 +153,14 @@ try {
 $vsix = $null
 $extBuild = $null
 $extRoot = Join-Path $Root $ExtensionDir
-$buildExtension = (Test-Path (Join-Path $extRoot 'package.json')) -and -not $SkipExtension
+$buildExtension = $WithExtension -and -not $SkipExtension
+if ($buildExtension -and -not (Test-Path (Join-Path $extRoot 'package.json'))) { Fail "-WithExtension 要打包的是 $ExtensionDir/，但這個 repo 沒有它。" }
 if ($buildExtension) {
     foreach ($tool in @('node', 'npm')) {
         if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
-            Fail "要打包 VS Code extension 需要 $tool（Node.js）。這一版不帶編輯器那一層的話，加 -SkipExtension。"
+            Fail "要打包 VS Code extension 需要 $tool（Node.js）。這一版不帶編輯器那一層的話，拿掉 -WithExtension。"
         }
     }
-} elseif ($SkipExtension) {
-    Say 'VS Code extension：-SkipExtension，這一版不產生 vsix、也不會內附 payload。'
 }
 
 # ---- 收集檔案 ----
@@ -173,6 +180,7 @@ if (-not $files) { Fail '沒有收集到任何檔案。' }
 # ---- staging（絕不動工作區）----
 $stage = Join-Path ([IO.Path]::GetTempPath()) ("sdlc-pack-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
+$stageClaude = $null
 
 try {
     foreach ($rel in $files) {
@@ -206,25 +214,39 @@ try {
     if ($stripped.Count -gt 0) { Say "清掉 SDLC-TUNING 區塊：$($stripped -join '、')（發佈物一律原廠狀態）" }
 
     # ---- manifest ----
-    $sha = [Security.Cryptography.SHA256]::Create()
-    $manifest = [ordered]@{}
-    try {
-        foreach ($rel in $files) {
-            $bytes = [IO.File]::ReadAllBytes((Join-Path $stage $rel))
-            $manifest[$rel] = -join ($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') })
-        }
-    } finally { $sha.Dispose() }
+    # 兩份 zip 各寫各的：manifest 是「這些檔是工具的、升級時我負責」的清單，含 Claude Code 的那一份要把 .claude/ 那幾個也列進去。
+    function Write-PackManifest([string]$dir, [string[]]$list) {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $manifest = [ordered]@{}
+        try {
+            foreach ($rel in $list) {
+                $bytes = [IO.File]::ReadAllBytes((Join-Path $dir $rel))
+                $manifest[$rel] = -join ($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') })
+            }
+        } finally { $sha.Dispose() }
+        $mPath = Join-Path $dir $ManifestRel
+        $mDir = Split-Path $mPath -Parent
+        if (-not (Test-Path $mDir)) { New-Item -ItemType Directory -Path $mDir -Force | Out-Null }
+        [IO.File]::WriteAllText($mPath, ((([ordered]@{
+            'contract-version'      = $version
+            'min-compatible-version' = [string]$ver.'min-compatible-version'
+            'packed-at'             = (Get-Date).ToString('o')
+            'file_count'            = $list.Count
+            'files'                 = $manifest
+        }) | ConvertTo-Json -Depth 6) + "`n"), $Utf8NoBom)
+    }
+    Write-PackManifest $stage $files
 
-    $mPath = Join-Path $stage $ManifestRel
-    $mDir = Split-Path $mPath -Parent
-    if (-not (Test-Path $mDir)) { New-Item -ItemType Directory -Path $mDir -Force | Out-Null }
-    [IO.File]::WriteAllText($mPath, ((([ordered]@{
-        'contract-version'      = $version
-        'min-compatible-version' = [string]$ver.'min-compatible-version'
-        'packed-at'             = (Get-Date).ToString('o')
-        'file_count'            = $files.Count
-        'files'                 = $manifest
-    }) | ConvertTo-Json -Depth 6) + "`n"), $Utf8NoBom)
+    # ---- 含 Claude Code 的那一份：同一份 staging（調校已清掉）加上 Claude Code 讀的檔 ----
+    # 只有 Codex 的那一份照原本的方式（上面那個 staging，一個 .claude/ 的檔都沒有）。這一份是它的複本再加上
+    # .claude/agents（由 toml 算出來）與 .claude/skills（照抄 .agents/skills），manifest 重寫成包含它們的那一份。
+    $stageClaude = Join-Path ([IO.Path]::GetTempPath()) ("sdlc-pack-claude-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    Copy-Item $stage $stageClaude -Recurse -Force
+    . (Join-Path $PSScriptRoot 'lib/claude-code.ps1')
+    $claudeFiles = @(Export-ClaudeFiles $stageClaude $stageClaude)
+    $filesClaude = @(($files + $claudeFiles) | Sort-Object -Unique)
+    Write-PackManifest $stageClaude $filesClaude
+    Say "Claude Code：含 Claude Code 的那一份多 $($claudeFiles.Count) 個檔（$ClaudeAgentsDir、$ClaudeSkillsDir，來源是 .codex/agents 與 .agents/skills）"
 
     # ---- VS Code extension（payload 已就緒）----
     #
@@ -302,6 +324,10 @@ try {
     $zip = Join-Path $outAbs "codex-sdlc-$version.zip"
     if (Test-Path $zip) { Remove-Item $zip -Force }
     Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+    # 含 Claude Code 的那一份：檔名多 -claude。sdlc.ps1 fetch 照專案有沒有裝 Claude Code 那半挑其中一份。
+    $zipClaude = Join-Path $outAbs "codex-sdlc-$version-claude.zip"
+    if (Test-Path $zipClaude) { Remove-Item $zipClaude -Force }
+    Compress-Archive -Path (Join-Path $stageClaude '*') -DestinationPath $zipClaude -CompressionLevel Optimal
     $vsixOut = $null
     if ($vsix) {
         $vsixOut = Join-Path $outAbs "codex-sdlc-$version.vsix"
@@ -344,15 +370,17 @@ try {
     }
 
     if ($Json) {
-        [pscustomobject]@{ version = $version; zip = $zip; file_count = $files.Count; vsix = $vsixOut; vsix_in_zip = [bool]($vsix -and $VsixInZip); npm = $npmTgz } | ConvertTo-Json -Compress
+        [pscustomobject]@{ version = $version; zip = $zip; file_count = $files.Count; claude_zip = $zipClaude; claude_file_count = $filesClaude.Count; vsix = $vsixOut; vsix_in_zip = [bool]($vsix -and $VsixInZip); npm = $npmTgz } | ConvertTo-Json -Compress
     } else {
         Say ''
-        Say "打包完成：$zip"
+        Say "打包完成：$zip（只有 Codex 那半）"
         Say "版本 $version，$($files.Count) 個工具檔（manifest 已寫入 $ManifestRel）$(if ($skelCount) { "，另附 $skelCount 個 guidelines/ 骨架檔（不在 manifest 內 —— 那是使用者的）" })$(if ($vsix -and $VsixInZip) { "，以及 editor/codex-sdlc-$version.vsix（不在 manifest 內 —— 那是每台機器一份的編輯器外掛）" })"
+        Say "含 Claude Code 的那一份：$zipClaude（$($filesClaude.Count) 個工具檔，多了 $ClaudeAgentsDir 與 $ClaudeSkillsDir）"
         if ($vsixOut -and -not $VsixInZip) { Say "VS Code extension：$vsixOut（不在 zip 裡；發佈時另外上傳成一個附件）" }
         Say ''
         Say '使用者的安裝方式（解壓到別處，不要直接蓋在專案上）：'
         Say '  pwsh <解壓目錄>/.codex/scripts/sdlc.ps1 install -Target <他的專案>'
+        Say "  只用 Codex 的專案裝 codex-sdlc-$version.zip；有人用 Claude Code 的專案裝 codex-sdlc-$version-claude.zip（裝過 Claude Code 那半的專案之後也要用這一份升級）"
         if ($vsix -and $VsixInZip) { Say '  （要順便裝 VS Code extension 就加 -WithEditor）' }
         elseif ($vsixOut) { Say "  VS Code extension 另外裝：code --install-extension codex-sdlc-$version.vsix（裝好後，其他專案在活動列按「安裝到這個工作區」就好，不必再找 zip）" }
         if ($npmTgz) {
@@ -363,6 +391,7 @@ try {
     }
 } finally {
     Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
+    if ($stageClaude) { Remove-Item $stageClaude -Recurse -Force -ErrorAction SilentlyContinue }
     if ($extBuild) { Remove-Item $extBuild -Recurse -Force -ErrorAction SilentlyContinue }
     # payload 是打包期間才存在於工作區的東西 —— 紅燈退出也要收乾淨，留著的話下一次 pack 會把
     # 上一版的 payload 再打包一次，而症狀是「裝出來的流程比發佈物舊」，完全靜默。

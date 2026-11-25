@@ -46,21 +46,31 @@ param(
 function Read-HookPayload([string]$raw) {
     $result = [pscustomobject]@{ event = ''; paths = @() }
     if (-not $raw) { return $result }
-    $texts = @(); $tool = ''
+    $texts = @(); $tool = ''; $direct = @()
     try {
         $doc = $raw | ConvertFrom-Json -ErrorAction Stop
         if ($doc -is [pscustomobject] -and $doc.PSObject.Properties['hook_event_name']) { $result.event = [string]$doc.hook_event_name }
         if ($doc -is [pscustomobject] -and $doc.PSObject.Properties['tool_name']) { $tool = [string]$doc.tool_name }
         $scope = if ($doc -is [pscustomobject] -and $doc.PSObject.Properties['tool_input']) { $doc.tool_input } else { $doc }
-        $queue = [System.Collections.Generic.Queue[object]]::new()
-        $queue.Enqueue($scope)
-        while ($queue.Count -gt 0) {
-            $cur = $queue.Dequeue()
-            if ($null -eq $cur) { continue }
-            if ($cur -is [string]) { $texts += $cur; continue }
-            if ($cur -is [ValueType]) { continue }
-            if ($cur -is [System.Collections.IEnumerable]) { foreach ($i in $cur) { $queue.Enqueue($i) }; continue }
-            foreach ($p in $cur.PSObject.Properties) { $queue.Enqueue($p.Value) }
+        # Claude Code 的寫檔工具（2.1.330 實測）：寫的就是 file_path（NotebookEdit 是 notebook_path）那一個檔，給的是絕對路徑。
+        # 其餘欄位（content、old_string、new_string）是檔案內容 —— 照下面的通用抽法，內容裡的 "legacy/report.sql" 會被當成
+        # 這次寫的檔去掃，跟 patch 內文的引號字串是同一種假阻斷。只有拿不到 file_path 時才退回通用抽法。
+        if ($tool -cmatch '^(Edit|Write|NotebookEdit)$' -and $scope -is [pscustomobject]) {
+            foreach ($k in @('file_path', 'notebook_path')) {
+                if ($scope.PSObject.Properties[$k] -and $scope.$k -is [string] -and $scope.$k) { $direct += [string]$scope.$k }
+            }
+        }
+        if (-not $direct) {
+            $queue = [System.Collections.Generic.Queue[object]]::new()
+            $queue.Enqueue($scope)
+            while ($queue.Count -gt 0) {
+                $cur = $queue.Dequeue()
+                if ($null -eq $cur) { continue }
+                if ($cur -is [string]) { $texts += $cur; continue }
+                if ($cur -is [ValueType]) { continue }
+                if ($cur -is [System.Collections.IEnumerable]) { foreach ($i in $cur) { $queue.Enqueue($i) }; continue }
+                foreach ($p in $cur.PSObject.Properties) { $queue.Enqueue($p.Value) }
+            }
         }
     } catch { $texts = @($raw) }
 
@@ -79,8 +89,8 @@ function Read-HookPayload([string]$raw) {
     # 而那些檔這次沒被寫。不篩的話，讀一個不合新規範的舊檔就收到一句「現在就改掉」—— 唯讀的 agent 被叫去改舊檔。
     # 所以只留這次真的被寫到的：修改或建立時間在 120 秒內（建立時間接得住保留修改時間的 Copy-Item）。
     # 不用 git status：這套流程從不 commit，bdd-docs/ 與上一個需求改過的檔永遠是「已修改／未追蹤」，等於沒篩。
-    # patch 標頭本來就是寫的檔，不篩；其他工具（Edit／Write 的 file_path）也是寫，不篩。
-    if ($tool -match '^(Bash|shell)$') {
+    # patch 標頭本來就是寫的檔，不篩；Edit／Write 的 file_path 也是寫，不篩。Claude Code 的 PowerShell 工具跟 Bash 一樣是 shell。
+    if ($tool -match '^(Bash|shell|PowerShell)$') {
         $now = [DateTime]::UtcNow
         $mentioned = @($mentioned | Where-Object {
             $f = $_.Trim()
@@ -94,7 +104,7 @@ function Read-HookPayload([string]$raw) {
             } catch { return $false }
         })
     }
-    $result.paths = @(($paths + $mentioned) | Where-Object { $_ } | ForEach-Object { $_.Trim() } | Sort-Object -Unique)
+    $result.paths = @(($direct + $paths + $mentioned) | Where-Object { $_ } | ForEach-Object { $_.Trim() } | Sort-Object -Unique)
     return $result
 }
 

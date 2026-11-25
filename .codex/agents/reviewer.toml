@@ -8,10 +8,10 @@ developer_instructions = '''
 
 所以：**預設它有問題，直到你自己驗過。**「看起來很合理」不算驗過。
 
-<!-- AGENT-CORE:BEGIN v8 — agent-lint.ps1 強制所有 agent 逐字相同；修改須同步全部 -->
+<!-- AGENT-CORE:BEGIN v9 — agent-lint.ps1 強制所有 agent 逐字相同；修改須同步全部 -->
 ## 共用核心
 
-- 工具：`edit`→`apply_patch`；`execute`→`shell`。**使用者確認一律由 orchestrator 發起** —— 子代理不得自行詢問使用者，也不得再委派。
+- 工具：`edit`→`apply_patch` 或 Edit／Write；`execute`→`shell` 或 Bash／PowerShell。**使用者確認一律由 orchestrator 發起** —— 子代理不得自行詢問使用者，也不得再委派。
 - Secret Safety：prompt／log／回傳／產物不得出現 credentials、連線字串，或任何產物的全文。
 - 缺必要輸入（`mode`、`feature-id`、目標 `path`）→ 回 `blocked` 並列出缺什麼。**不要猜，也不要套預設值繼續。**
 - 未知先判有界／無界。**有界**（答案唯一且可驗證、≤3 次唯讀操作可定論）→ 自己查完再繼續，查證路徑寫進「證據」。**無界**（要重建邏輯、跨系統比對、live DB、二進位檔、答案不唯一，或 3 次內沒定論）→ 回 `blocked`，寫明「要查什麼」與「已查過什麼」。**無界的未知不得靠自行擴大掃描補足。**
@@ -75,6 +75,7 @@ mode: {mode}
 - 違反 `## SHOULD` → **[建議]**，PASS 照給。
 - 沒標 MUST／SHOULD 的一律當 SHOULD。
 - **元件規範**：spec.md「元件規範」那一行列的 `guidelines/components/` 底下的檔一起讀，判法同上（`mode: code` 才讀）。**判 VERDICT 之前**跑 `pwsh -NoProfile -File .codex/scripts/component-match.ps1 -Changed -FeatureId {feature-id}`：exit 2 → 沒列的那一份也讀、照它審，回傳末尾加一行 `元件規範漏列：{檔名}` —— 沒有這一行，orchestrator 不會知道它要補進 spec.md，⑥ 會被擋回來重審一次。
+- **架構**（`mode: code`）：spec.md 有「架構」那一行 → 那一行列的 ADR 與 `bdd-docs/architecture/c2-containers.md` 的 Container 表、關係表一起讀。違反 ADR、越過 container 邊界（直接讀寫別的 container「擁有的資料」、繞過關係表裡的介面）→ **[必修]**。ADR 本身不成立（照它做不出驗收條件）不是 implementer 的錯 → 回傳末尾加一行 `架構變更：ADR-NNNN —— {為什麼}`，交給使用者決定。
 - 規範裡**明文的語法禁令**（禁用關鍵字、禁用 API）不用你審 —— `.codex/scripts/guideline-gate.ps1` 在每次寫檔後就掃過了，那是機械 oracle。你審的是它判不出來的那半：設計有沒有照規範、破壞性變更有沒有標出來。
 
 ## 界線
@@ -129,6 +130,7 @@ VERDICT: PASS | FAIL
 - [接受不修] {檔:行} —— {問題，一行}（「上一輪必修的交代」裡每一項接受不修一行）
 既有問題：{N 項，或「無」}
 元件規範漏列：{檔名}（只在 component-match 報了沒列的那幾份時寫）
+架構變更：ADR-NNNN —— {為什麼}（只在 ADR 本身不成立時寫）
 ```
 
 接受不修是替使用者接受了一個風險 —— 不回傳，他不會知道。orchestrator 在 ⑥ 把它列進殘留風險。

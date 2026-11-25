@@ -52,6 +52,7 @@ param(
     [string]$Bundled,                      # fetch 用：本機已經有的那一份發佈物（資料夾或 .zip；預設 = -Source）；遠端拿不到時就用它
     [switch]$NoRemote,                     # fetch 用：只認本機那一份，一條連線都不開
     [string]$CodexPath,                    # 要問 codex 的指令用（doctor、models、set、trust-hooks…）：codex 執行檔（預設找 PATH，再找 OpenAI VS Code 擴充內附的）
+    [string]$ClaudePath,                   # doctor 用：claude 執行檔（預設找 PATH）—— 跟 -CodexPath 同一個用途，只用 Claude Code 的機器才用得到
     [string]$EditorCodexPath,              # VS Code extension 用：OpenAI 擴充（openai.chatgpt）內附 codex 的位置，VS Code 告訴它的（比猜擴充目錄準）。PATH 上有 codex 時不用
     [switch]$CheckHookTrust,               # doctor 用：另外叫起 codex 問 hooks 的信任狀態（預設不問，見 Get-HookTrust）
     [switch]$TrustHooks,                   # install／update 用：裝完順便替你在 Codex 信任這套工作流的 hooks（= 同意 trust-hooks 寫 ~/.codex/config.toml）
@@ -118,6 +119,8 @@ $KnownEfforts = @('low', 'medium', 'high', 'xhigh', 'max', 'ultra')
 # 比它新不提示（使用者無從行動，修法是維護者重跑實測）。重跑實測之後跟著改這一行（發版清單第 4 條）。
 # v4.13.0 的 commandWindows（單一 pwsh）在 0.154.0 與 0.162.1 各端到端跑過一次（版本檔 v413-speedup），所以仍是 0.154.0。
 $VerifiedCodexVersion = '0.154.0'
+# Claude Code 那半（hooks 的 shell: powershell、子代理的 disallowedTools、SendMessage 接回子代理、payload 形狀）是在這一版實測的（docs/claude-code-plan.md）。
+$VerifiedClaudeVersion = '2.1.330'
 $UpdateChecks = @('daily', 'never')
 # 發佈物來源（update.source／版本檔的 source）認得的寫法：github.com、gitlab.com 直接寫網址；自架的在前面標明是哪一家
 # —— gitea:https://…、gitlab:https://…、github:https://…（GitHub Enterprise）。網域本身看不出是 Gitea 還是 GitLab，
@@ -150,6 +153,9 @@ if (-not $EditorHome) { $EditorHome = [Environment]::GetFolderPath('UserProfile'
 # 工作區裡有哪幾個 git repo（git-hooks 與 doctor 用；判法跟 delivery-check 同一份）。只複製了這支腳本時沒有它 —— 用到的地方會跳過。
 $WorkspaceLib = Join-Path $PSScriptRoot 'lib/workspace-repos.ps1'
 if (Test-Path -LiteralPath $WorkspaceLib) { . $WorkspaceLib }
+# Claude Code 那半：哪些檔是這套的、CLAUDE.md 的那一段（pack、agent-lint 用同一份）。只複製了這支腳本時沒有它 —— 那時只管 Codex 那半。
+$ClaudeLib = Join-Path $PSScriptRoot 'lib/claude-code.ps1'
+if (Test-Path -LiteralPath $ClaudeLib) { . $ClaudeLib }
 
 # 路徑不存在時給一句人看得懂的話，而不是讓 Resolve-Path 丟出堆疊 ——
 # 「擋下的理由跟使用者要做的事無關，而且他也修不了」是這套流程踩過兩次的失敗形狀。
@@ -220,6 +226,8 @@ function Get-ToolFileList([string]$root) {
     foreach ($f in $ToolFiles) {
         if (Test-Path (Join-Path $root $f)) { $out += $f }
     }
+    # Claude Code 那半（.claude/agents、.claude/skills）只認從這裡的 toml／skills 推得出名字的那幾個 —— 其餘是使用者自己的。
+    if (Get-Command Get-ClaudeToolFiles -CommandType Function -ErrorAction Ignore) { $out += @(Get-ClaudeToolFiles $root) }
     return @($out | Where-Object { $_ -ne $ManifestRel } | Sort-Object -Unique)
 }
 
@@ -683,6 +691,12 @@ function Resolve-Codex {
     return Find-EditorBundledCodex
 }
 
+# Claude Code：-ClaudePath ＞ PATH 上的 claude。只認執行檔（npm 裝的那一份在 PATH 上同時有 claude.ps1 與 claude.cmd，取後者）。
+function Resolve-ClaudeCode {
+    if ($ClaudePath) { return $(if (Test-Path -LiteralPath $ClaudePath -PathType Leaf) { (Resolve-Path -LiteralPath $ClaudePath).Path } else { $null }) }
+    $c = Get-Command claude -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    return $(if ($c) { $c.Source } else { $null })
+}
 function Find-EditorBundledCodex {
     $names = if ($IsWindows -or $env:OS -eq 'Windows_NT') { @('codex.exe') } else { @('codex') }
     $dirs = @(foreach ($e in $Editors) {
@@ -1540,10 +1554,14 @@ function Get-EnvironmentReport([string]$target) {
         $items += New-EnvItem 'git' 'git' 'missing' $gitBreaks -hint $hint
     }
 
-    # Codex：問它自己的版本。子行程的 proxy 指向連不上的位址 —— doctor 從構造上碰不到網路（同 Invoke-CodexHooksList）。
+    # Codex 與 Claude Code：這台有哪一種就報哪一種 —— 只用 Claude Code 的人不該看到一行「找不到 codex」，反過來也一樣。兩種都找不到才兩行都報。
+    # 都是問它自己的版本。子行程的 proxy 指向連不上的位址 —— doctor 從構造上碰不到網路（同 Invoke-CodexHooksList）。
     $codexBreaks = "機械強制層（hooks.json 的形狀與 payload）是在 Codex $VerifiedCodexVersion 上實測的"
     $cx = Resolve-Codex
-    if (-not $cx) {
+    $cc = Resolve-ClaudeCode
+    if ($cc -and -not $cx) {
+        # 只有 Claude Code 的機器：Codex 那一行不報。
+    } elseif (-not $cx) {
         $items += New-EnvItem 'codex' 'Codex' 'unknown' $codexBreaks -required $VerifiedCodexVersion -source '實測版本' -hint '找不到 codex 執行檔（PATH 上沒有，OpenAI 的 VS Code 擴充裡也沒找到）—— 要查就加 -CodexPath <codex 的完整路徑>；在 VS Code 裡是設定 codexSdlc.codexPath'
     } else {
         $cv = Get-CodexVersion $cx $root
@@ -1557,6 +1575,23 @@ function Get-EnvironmentReport([string]$target) {
         }
     }
 
+    $ccBreaks = "Claude Code 那半（hooks 的寫法、子代理的定義、payload 的形狀）是在 Claude Code $VerifiedClaudeVersion 上實測的"
+    if ($cx -and -not $cc) {
+        # 只有 Codex 的機器：Claude Code 那一行不報。
+    } elseif (-not $cc) {
+        $items += New-EnvItem 'claude-code' 'Claude Code' 'unknown' $ccBreaks -required $VerifiedClaudeVersion -source '實測版本' -hint '找不到 claude 執行檔（PATH 上沒有）—— 要查就加 -ClaudePath <claude 的完整路徑>'
+    } else {
+        $r = Invoke-Probe $cc @('--version') $root (Get-NoNetEnv) 10000
+        $m = [regex]::Match([string]$r.stdout, '\d+\.\d+\.\d+')
+        if (-not $m.Success) {
+            $why = if ($r.timedOut) { '逾時' } else { "exit $($r.exit)" }
+            $items += New-EnvItem 'claude-code' 'Claude Code' 'unknown' $ccBreaks -found $cc -required $VerifiedClaudeVersion -source '實測版本' -hint "claude --version 沒有給出版本（$why）"
+        } elseif ((Compare-Semver $m.Value $VerifiedClaudeVersion) -lt 0) {
+            $items += New-EnvItem 'claude-code' 'Claude Code' 'below-verified' $ccBreaks -found $m.Value -required $VerifiedClaudeVersion -source '實測版本' -hint '更舊的 Claude Code 可能不認得 hooks 的 shell: powershell（gate 一條都不跑）或子代理的 disallowedTools（子代理能再委派）。升級：claude update'
+        } else {
+            $items += New-EnvItem 'claude-code' 'Claude Code' 'ok' $ccBreaks -found $m.Value -required $VerifiedClaudeVersion -source '實測版本'
+        }
+    }
     $kinds = @(Get-ProjectKinds $root)
 
     # .NET：global.json 的 rollForward 交給 dotnet 自己套 —— 在專案根跑 `dotnet --version`，相容規則不在這裡重寫一遍。
@@ -1811,7 +1846,10 @@ function Expand-PayloadZip([string]$zip, [string]$cache) {
             Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
             return [pscustomobject]@{ ok = $false; path = $null; version = $null; reason = $chk.reason }
         }
-        $dest = Join-Path $cache $chk.version
+        # 同版號有兩份（5.1.0 起）：照**解出來的內容**命名，含 Claude Code 那半的放 <版本>-claude。
+        # 只看版號的話，後下載的那一份會蓋掉先下載的 —— 只用 Codex 的專案下一次走快取，就裝到了 Claude Code 那半。
+        $suffix = if (Test-ClaudeRelease $tmpDir) { '-claude' } else { '' }
+        $dest = Join-Path $cache "$($chk.version)$suffix"
         if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
         Move-Item $tmpDir $dest
         return [pscustomobject]@{ ok = $true; path = (Resolve-Path $dest).Path; version = $chk.version; reason = $chk.reason }
@@ -1979,6 +2017,11 @@ function Invoke-Fetch {
     $script:Data.remote   = $remote
     $script:Data.bundled  = $bundledInfo
     $script:Data.cacheDir = $cache
+    # 5.1.0 起發佈頁有兩份：codex-sdlc-{版本}.zip（只有 Codex 那半）與 -claude.zip（多了 Claude Code 那半）。裝過 Claude Code 那半的專案
+    # 要後者 —— 拿前者升級會被 update 擋下（needs-claude-release）。快取也分開放：同版號的兩份不能互相頂替。
+    $wantClaude = Test-ClaudeInstalled $Target
+    $variant = if ($wantClaude) { '-claude' } else { '' }
+    $script:Data.variant  = if ($wantClaude) { 'claude' } else { 'codex' }
 
     if ($bundledDir -and (Test-Path $bundledDir)) {
         if (Test-Path $bundledDir -PathType Leaf) {
@@ -2018,8 +2061,8 @@ function Invoke-Fetch {
         if ($rel) {
             $latest = ([string]$rel.tag) -replace '^v', ''
             $remote.latest = $latest
-            $asset = @($rel.assets | Where-Object { $_.name -eq "codex-sdlc-$latest.zip" })[0]
-            if (-not $asset) { $asset = @($rel.assets | Where-Object { $_.name -like 'codex-sdlc-*.zip' })[0] }
+            $asset = @($rel.assets | Where-Object { $_.name -eq "codex-sdlc-$latest$variant.zip" })[0]
+            if (-not $asset -and -not $wantClaude) { $asset = @($rel.assets | Where-Object { $_.name -like 'codex-sdlc-*.zip' -and $_.name -notlike '*-claude.zip' })[0] }
             # 本機那一份（extension 內附的）比發佈頁的還新：新版 extension 先裝了、發佈頁還沒掛上去時就是這樣。
             # 照「遠端優先」去下載的話，點「升級到 4.16.2」拿回來的是 4.16.1 —— 不下載，交給下面的本機那一份。
             if ($bundledInfo.version -and (Compare-Semver $bundledInfo.version $latest) -gt 0) {
@@ -2027,11 +2070,11 @@ function Invoke-Fetch {
                 Say "發佈頁最新的是 $latest，本機那一份 $($bundledInfo.version) 比較新 —— 不下載，用本機的。"
             } elseif (-not $asset) {
                 $remote.reason = 'no-asset'
-                Warn "發佈頁的 $latest 沒有附 codex-sdlc-*.zip —— 用本機現有的那一份。"
+                Warn "發佈頁的 $latest 沒有附 codex-sdlc-$latest$variant.zip$(if ($wantClaude) { '（這個專案裝了 Claude Code 那半，要含 Claude Code 的那一份）' }) —— 用本機現有的那一份。"
             } else {
                 $remote.reachable = $true
                 $remote.url = [string]$asset.url
-                $dest = Join-Path $cache $latest
+                $dest = Join-Path $cache "$latest$variant"
                 # 同一版已經在快取裡而且驗得過 → 一個位元組都不用再下載（第二台專案、離線的第二次都走這條）。
                 $hit = if (Test-Path $dest) { Test-Payload $dest } else { $null }
                 if ($hit -and $hit.ok) {
@@ -2096,8 +2139,190 @@ function Invoke-Fetch {
 
 # ---- 子命令 ----
 
+# ---- Claude Code 那半：CLAUDE.md 的那一段與 .claude/settings.json（整體的說明在 lib/claude-code.ps1 的檔頭）----
+# 兩個都是使用者的檔：只動我們那一段，其他一個字不改。$dryRun（update -Preview）只回「會怎樣」，一個位元組都不寫。
+# 只在來源是含 Claude Code 的那一份（有產生出來的子代理）時才做 —— 只有 Codex 的 zip、4.x、測試用的最小發佈物都不該在使用者的 CLAUDE.md 裡留一個區塊。
+
+# CLAUDE.md：Claude Code 有 CLAUDE.md 時只讀它、不讀 AGENTS.md（2.1.330 文件與實測），所以要靠這一段匯入。
+# 沒有就建一份只有這一段的；有就接在最後面（使用者的內容在前）；已經有這一段就整段換成這一版的。BOM 與換行照原檔。
+# 回 created／appended／updated／unchanged。
+function Sync-ClaudeMd([string]$target, [bool]$dryRun) {
+    $p = Join-Path $target $ClaudeMdRel
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {
+        if (-not $dryRun) { [IO.File]::WriteAllText($p, (Get-ClaudeBlock) + "`n", $Utf8NoBom) }
+        return 'created'
+    }
+    # 連結（symlink、hard link —— 有人用 ln -s AGENTS.md CLAUDE.md 讓兩種工具讀同一份）：寫進去會改到它指向的檔，多半就是 AGENTS.md。不碰。
+    if ((Get-Item -LiteralPath $p -Force).LinkType) { return 'linked' }
+    $bytes = [IO.File]::ReadAllBytes($p)
+    $bom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
+    $skip = if ($bom) { 3 } else { 0 }
+    $text = $Utf8NoBom.GetString($bytes, $skip, $bytes.Length - $skip)
+    $nl = if ($text -match "`r`n") { "`r`n" } else { "`n" }
+    $block = Get-ClaudeBlock $nl
+    $m = [regex]::Match($text, $ClaudeBlockRe)
+    if ($m.Success -and $m.Value -eq $block) { return 'unchanged' }
+    $new = if ($m.Success) { $text.Substring(0, $m.Index) + $block + $text.Substring($m.Index + $m.Length) }
+           elseif ($text.Trim()) { $text.TrimEnd("`r", "`n") + $nl + $nl + $block + $nl }
+           else { $block + $nl }
+    if (-not $dryRun) { [IO.File]::WriteAllText($p, $new, [Text.UTF8Encoding]::new($bom)) }
+    return $(if ($m.Success) { 'updated' } else { 'appended' })
+}
+
+# 一條 hook 是不是這套的：指令裡跑的是四支 gate 之一（不管哪一種寫法）。使用者自己的 hook 一條都不碰。
+function Test-OwnClaudeHook($h) {
+    if ($h -isnot [pscustomobject] -or -not $h.PSObject.Properties['command']) { return $false }
+    return ([string]$h.command -match "\.codex[\\/]scripts[\\/](?:$($HookScriptNames -join '|'))\.ps1")
+}
+
+# .claude/settings.json：hooks 先拿掉這套以前寫的那幾條、再接上這一版的（使用者的 hook 原地不動）；permissions.allow 缺的補上，
+# 已有的不刪（分不出哪一條是使用者自己加的）。有註解或解析不了就一個字都不改 —— 整份改寫會吃掉註解，猜著改會弄壞他的設定。
+# 回 @{ status = created／updated／unchanged／has-comments／unparsable／no-fragment; hooks = n; allowAdded = n }。
+function Sync-ClaudeSettings([string]$target, [string]$source, [bool]$dryRun) {
+    $res = [ordered]@{ status = 'no-fragment'; hooks = 0; allowAdded = 0 }
+    $frag = Read-JsonFile (Join-Path $source $ClaudeFragmentRel)
+    if (-not $frag -or -not $frag.PSObject.Properties['hooks']) { return $res }
+    $p = Join-Path $target $ClaudeSettingsRel
+    $exists = Test-Path -LiteralPath $p -PathType Leaf
+    $cur = [pscustomobject][ordered]@{ '$schema' = 'https://json.schemastore.org/claude-code-settings.json' }
+    $before = $null
+    if ($exists) {
+        $raw = [IO.File]::ReadAllText($p)
+        if (Test-JsonHasComments $raw) { $res.status = 'has-comments'; return $res }
+        if ($raw.Trim()) {
+            try { $cur = $raw | ConvertFrom-Json -ErrorAction Stop } catch { $res.status = 'unparsable'; return $res }
+            if ($cur -isnot [pscustomobject]) { $res.status = 'unparsable'; return $res }
+        } else { $cur = [pscustomobject]@{} }
+        $before = $cur | ConvertTo-Json -Depth 30
+    }
+    if (-not $cur.PSObject.Properties['hooks'] -or $cur.hooks -isnot [pscustomobject]) {
+        $cur | Add-Member -NotePropertyName 'hooks' -NotePropertyValue ([pscustomobject]@{}) -Force
+    }
+    foreach ($ev in $frag.hooks.PSObject.Properties) {
+        $groups = @()
+        if ($cur.hooks.PSObject.Properties[$ev.Name]) {
+            foreach ($g in @($cur.hooks.($ev.Name))) {
+                if ($g -isnot [pscustomobject] -or -not $g.PSObject.Properties['hooks']) { $groups += $g; continue }
+                $keep = @(@($g.hooks) | Where-Object { -not (Test-OwnClaudeHook $_) })
+                if ($keep.Count -eq @($g.hooks).Count) { $groups += $g; continue }
+                if ($keep.Count -gt 0) { $g.hooks = $keep; $groups += $g }
+            }
+        }
+        $groups += @($ev.Value)
+        $res.hooks += @($ev.Value | ForEach-Object { @($_.hooks) }).Count
+        $cur.hooks | Add-Member -NotePropertyName $ev.Name -NotePropertyValue $groups -Force
+    }
+    $want = @(if ($frag.PSObject.Properties['permissions'] -and $frag.permissions.PSObject.Properties['allow']) { @($frag.permissions.allow) })
+    if ($want.Count) {
+        if (-not $cur.PSObject.Properties['permissions'] -or $cur.permissions -isnot [pscustomobject]) {
+            $cur | Add-Member -NotePropertyName 'permissions' -NotePropertyValue ([pscustomobject]@{}) -Force
+        }
+        $have = @(if ($cur.permissions.PSObject.Properties['allow']) { @($cur.permissions.allow) })
+        $add = @($want | Where-Object { $_ -cnotin $have })
+        $res.allowAdded = $add.Count
+        $cur.permissions | Add-Member -NotePropertyName 'allow' -NotePropertyValue @($have + $add) -Force
+    }
+    $after = $cur | ConvertTo-Json -Depth 30
+    if ($exists -and $after -ceq $before) { $res.status = 'unchanged'; return $res }
+    if (-not $dryRun) {
+        [void][IO.Directory]::CreateDirectory((Split-Path $p -Parent))
+        [IO.File]::WriteAllText($p, $after + "`n", $Utf8NoBom)
+    }
+    $res.status = if ($exists) { 'updated' } else { 'created' }
+    return $res
+}
+
+# 裝／升級的最後一步：兩個檔一起處理，結果放進 data.claude。$conflicts 是 .claude/ 底下撞名、沒有覆蓋的檔（使用者自己的）。
+function Invoke-ClaudeSync([string]$target, [string]$source, [bool]$dryRun, [string[]]$conflicts = @()) {
+    # 只有 Codex 的那一份（.zip）不動這兩個檔 —— 跟 5.1.0 以前一模一樣。只匯入、卻沒有子代理與 skills 的 Claude Code 那半是壞的。
+    if (-not (Get-Command Get-ClaudeBlock -CommandType Function -ErrorAction Ignore) -or
+        -not (Test-Path -LiteralPath (Join-Path $source $ClaudeSectionRel) -PathType Leaf) -or
+        -not (Test-ClaudeRelease $source)) { return $null }
+    $md = Sync-ClaudeMd $target $dryRun
+    $st = Sync-ClaudeSettings $target $source $dryRun
+    $data = [ordered]@{ claudeMd = $md; settings = $st.status; hooks = $st.hooks; allowAdded = $st.allowAdded; conflicts = @($conflicts) }
+    $will = if ($dryRun) { '會' } else { '' }
+    switch ($md) {
+        'created'  { Say "${ClaudeMdRel}：$(if ($dryRun) { '會建' } else { '建了' })一份，只有一段受管理的區塊（匯入 AGENTS.md 與 Claude Code 專用那一節）—— Claude Code 有 CLAUDE.md 時不讀 AGENTS.md，靠這一段。" }
+        'appended' { Say "${ClaudeMdRel}：$(if ($dryRun) { '會在' } else { '在' })最後面加一段受管理的區塊（匯入 AGENTS.md 與 Claude Code 專用那一節）—— 你原本的內容一個字不動。" }
+        'updated'  { Say "${ClaudeMdRel}：受管理的那一段$($will)換成這一版的（區塊以外不動）。" }
+        'linked'   { Warn "${ClaudeMdRel} 是連結，沒有改它 —— 寫進去會改到它指向的檔（多半是 AGENTS.md）。Claude Code 讀得到 AGENTS.md，但讀不到 Claude Code 專用的那一節：把它換成一般的檔，內容寫 @AGENTS.md 與 @$ClaudeSectionRel 兩行，再跑一次 update。" }
+    }
+    switch ($st.status) {
+        { $_ -in 'created', 'updated' } {
+            Say "${ClaudeSettingsRel}：$($will)寫入 $($st.hooks) 支 hook（Claude Code 那邊的機械強制層）$(if ($st.allowAdded) { "與 $($st.allowAdded) 條唯讀腳本的免確認規則" })—— 你的其他設定不動。第一次在這個資料夾開 Claude Code 時要信任它，hooks 才會跑。"
+        }
+        'has-comments' { Warn "${ClaudeSettingsRel} 裡有註解，沒有改它（整份改寫會把註解吃掉）—— 照 $ClaudeFragmentRel 把 hooks 與 permissions 手動併進去。少了 hooks，Claude Code 那邊的 gate 一條都不會跑，而且沒有任何提示。" }
+        'unparsable'   { Warn "${ClaudeSettingsRel} 解析不了，沒有改它 —— 修好之後再跑一次，或照 $ClaudeFragmentRel 手動併進去。少了 hooks，Claude Code 那邊的 gate 一條都不會跑。" }
+    }
+    foreach ($c in $conflicts) {
+        Warn "$c 是你自己的（不是這套裝的），沒有覆蓋 —— Claude Code 那邊的流程要用同一個名字。把你的改名或搬走，再跑一次 update；在那之前 Claude Code 會用你的那一份。"
+    }
+    return $data
+}
+
+# .claude/ 底下同名的檔已經在、而且跟這一版不一樣、又不是這套裝的（不在基準線裡）= 使用者自己的子代理或 skill
+# （例如自己寫的 reviewer）。Codex 那半整個目錄都是工具的；這裡不是，所以不覆蓋。
+function Test-ClaudeConflict([string]$rel, [string]$target, [string]$source, $baselineFiles) {
+    if (-not $rel.StartsWith('.claude/')) { return $false }
+    $t = Join-Path $target $rel
+    if (-not (Test-Path -LiteralPath $t -PathType Leaf)) { return $false }
+    if ((Get-Sha256File $t) -eq (Get-Sha256File (Join-Path $source $rel))) { return $false }
+    if ($baselineFiles -and $baselineFiles.PSObject.Properties[$rel]) { return $false }
+    return $true
+}
+
+# 這一份發佈物（或這個專案）有沒有 Claude Code 那半：從這裡的 toml 推得出名字的子代理在不在。
+# 5.1.0 起發佈物有兩份：codex-sdlc-{版本}.zip 只有 Codex 那半（跟以前一樣），-claude.zip 多了 .claude/agents、.claude/skills。
+function Test-ClaudeRelease([string]$root) {
+    if (-not (Get-Command Get-ClaudeToolFiles -CommandType Function -ErrorAction Ignore)) { return $false }
+    return [bool](@(Get-ClaudeToolFiles $root | Where-Object { $_ -like "$ClaudeAgentsDir/*" }).Count)
+}
+
+# Claude Code 那半是不是 sdlc.ps1 在這裡裝的：基準線裡有這套的子代理。apply 只在這種專案動 Claude Code 那半 ——
+# 這個 repo 自己（維護者跑 apply 的地方）沒有基準線，它的 CLAUDE.md 與 .claude/ 是維護者的。
+function Test-ClaudeInstalled([string]$root) {
+    if (-not (Get-Command Get-ClaudeExpectedFiles -CommandType Function -ErrorAction Ignore)) { return $false }
+    $bl = Read-JsonFile (Join-Path $root $BaselineRel)
+    if (-not ($bl -and $bl.files)) { return $false }
+    return [bool](@($bl.files.PSObject.Properties.Name | Where-Object { $_ -like "$ClaudeAgentsDir/*.md" }).Count)
+}
+
+# 產生出來的檔跟著本地的 toml／skills 走（有人改了 .codex/agents/*.toml 或 .agents/skills/ 之後，agent-lint 檢查 16 會報）。
+# 只重寫基準線裡有的（這套裝的）那幾個；不在基準線裡的同名檔是使用者自己的，不碰；不新建。
+function Sync-ClaudeGenerated([string]$root) {
+    $changed = @()
+    $bl = Read-JsonFile (Join-Path $root $BaselineRel)
+    if (-not ($bl -and $bl.files)) { return $changed }
+    $expected = Get-ClaudeExpectedFiles $root
+    foreach ($rel in $expected.Keys) {
+        if (-not $bl.files.PSObject.Properties[$rel]) { continue }
+        $p = Join-Path $root $rel
+        if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { continue }
+        if ((Get-ClaudeComparableText ([IO.File]::ReadAllBytes($p))) -ceq (Get-ClaudeComparableText $expected[$rel])) { continue }
+        [IO.File]::WriteAllBytes($p, $expected[$rel])
+        $changed += $rel
+    }
+    return $changed
+}
+# 這套工作流自己的原始碼 repo（vscode-extension/package.json 的 name 是 codex-sdlc）不是消費端，install／update 一律不做：
+# 裝進去會在維護者的 CLAUDE.md 加區塊、在 .claude/settings.json 併 hooks、在 .claude/ 放三個子代理與 skills，
+# 並把 .codex/、.agents/ 的原始碼換成發佈物裡的那一份 —— 維護者之後在這裡用 Claude Code 維護工具，就變成在跑這套流程。
+# 連 -Adopt 也不收：這個 repo 永遠不該有基準線。試裝一律裝到別的資料夾。
+function Test-WorkflowSourceRepo([string]$root) {
+    $pkg = Read-JsonFile (Join-Path $root 'vscode-extension/package.json')
+    return [bool]($pkg -and [string]$pkg.name -eq 'codex-sdlc')
+}
+
+function Stop-IfWorkflowSourceRepo {
+    if (-not (Test-WorkflowSourceRepo $Target)) { return $false }
+    Warn "目標 $((Resolve-Path $Target).Path) 是這套工作流自己的原始碼 repo（vscode-extension/package.json 是 codex-sdlc），不裝 —— 裝進去會改到維護者的 CLAUDE.md 與 .claude/，並把 .codex/、.agents/ 的原始碼換成發佈物裡的那一份。要試裝，裝到別的資料夾：sdlc.ps1 install -Target <新資料夾>"
+    $script:Data.error = 'source-repo'
+    return $true
+}
 function Invoke-Install {
     $srcVer = Get-ContractVersion $Source
+    if (Stop-IfWorkflowSourceRepo) { return 2 }
     if (-not $srcVer) {
         Warn "來源沒有 $VersionRel —— 這不是一份完整的發佈物。"
         $script:Data.error = 'not-a-release'
@@ -2112,7 +2337,7 @@ function Invoke-Install {
     }
 
     $cfgPath = Join-Path $Target $ConfigFile
-    $writes = @(); $needsMerge = @()
+    $writes = @(); $needsMerge = @(); $claudeConflicts = @()
     $script:Data.mode    = if ($Adopt) { 'adopt' } else { 'install' }
     $script:Data.target  = (Resolve-Path $Target).Path
     $script:Data.version = $srcVer.contract
@@ -2136,6 +2361,7 @@ function Invoke-Install {
                 $needsMerge += $rel
                 continue
             }
+            if (Test-ClaudeConflict $rel $Target $Source $null) { $claudeConflicts += $rel; continue }
             $d = Split-Path $t -Parent
             if ($d -and -not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
             Copy-Item $s $t -Force
@@ -2157,6 +2383,7 @@ function Invoke-Install {
     }
     $script:Data.written    = $writes.Count
     $script:Data.needsMerge = @($needsMerge)
+    $script:Data.claude     = if ($Adopt) { $null } else { Invoke-ClaudeSync $Target $Source $false $claudeConflicts }
 
     # 設定檔
     if (Test-Path $cfgPath) {
@@ -2171,7 +2398,15 @@ function Invoke-Install {
     # 基準線：只記我們真的寫出去的檔。沒寫的（要合併的 AGENTS.md）不記 ——
     # 它沒有「原廠狀態」，記進去會讓下一次 update 把使用者的合併判成「改過」。
     $baseline = [ordered]@{}
-    $recordSet = if ($Adopt) { Get-ToolFileList $Target } else { $writes }
+    # -Adopt：.claude/ 底下只接管「跟產生器從這裡的 toml／skills 算出來一模一樣」的檔 —— 同名但內容不同的是使用者自己的（例如自己寫的 reviewer），
+    # 記進基準線，下一次升級就被當成沒動過的工具檔蓋掉。
+    $recordSet = if ($Adopt) {
+        $claudeExpected = if (Get-Command Get-ClaudeExpectedFiles -CommandType Function -ErrorAction Ignore) { Get-ClaudeExpectedFiles $Target } else { @{} }
+        @(Get-ToolFileList $Target | Where-Object {
+            -not $_.StartsWith('.claude/') -or ($claudeExpected.Contains($_) -and
+                (Get-ClaudeComparableText ([IO.File]::ReadAllBytes((Join-Path $Target $_)))) -ceq (Get-ClaudeComparableText $claudeExpected[$_]))
+        })
+    } else { $writes }
     foreach ($rel in $recordSet) {
         $p = Join-Path $Target $rel
         if (Test-Path $p) { $baseline[$rel] = Get-ComparableSha $Target $rel }
@@ -2232,17 +2467,25 @@ function Complete-Install([string[]]$needsMerge, [bool]$hooksWritten) {
     }
 
     Say ''
-    Say '裝好了。在專案裡開 Codex，直接說你要什麼即可。'
+    Say '裝好了。在專案裡開 Codex 或 Claude Code，直接說你要什麼即可。'
     return $(if ($lint.passed) { 0 } else { 2 })
 }
 
 function Invoke-Update {
     $srcVer = Get-ContractVersion $Source
+    if (Stop-IfWorkflowSourceRepo) { return 2 }
     $tgtVer = Get-ContractVersion $Target
     if (-not $srcVer) { Warn "來源沒有 $VersionRel —— 這不是一份完整的發佈物。"; $script:Data.error = 'not-a-release'; return 2 }
     if ((Resolve-Path $Source).Path -eq (Resolve-Path $Target).Path) {
         Warn '來源與目標是同一個目錄。把新版發佈物解壓到別處，再從那裡跑 update -Target <你的專案>。'
         $script:Data.error = 'same-path'
+        return 2
+    }
+    # 裝過 Claude Code 那半的專案拿只有 Codex 的那一份（.zip）升級：.claude/ 底下這套的子代理與 skills 會被當成「這一版刪掉的檔」刪掉，
+    # 用 Claude Code 的人整套流程就壞了，而 Codex 那邊看起來一切正常。擋下來，講要用哪一份（-Preview 也擋：extension 先拿它填確認框）。
+    if ((Test-ClaudeInstalled $Target) -and -not (Test-ClaudeRelease $Source)) {
+        Warn "這個專案裝了 Claude Code 那半，這份發佈物沒有（它是只有 Codex 的 codex-sdlc-$($srcVer.contract).zip）—— 照做的話 .claude/ 底下這套的子代理與 skills 會被當成這一版刪掉的檔刪掉。改用含 Claude Code 的那一份：codex-sdlc-$($srcVer.contract)-claude.zip 解開，pwsh <解開的資料夾>/.codex/scripts/sdlc.ps1 update -Target <這個專案>（sdlc.ps1 fetch 會替這種專案挑那一份）。"
+        $script:Data.error = 'needs-claude-release'
         return 2
     }
     $cfgPath = Join-Path $Target $ConfigFile
@@ -2260,13 +2503,14 @@ function Invoke-Update {
     }
 
     $srcFiles = Get-ToolFileList $Source
-    $unchanged = @(); $modified = @(); $added = @(); $removed = @()
+    $unchanged = @(); $modified = @(); $added = @(); $removed = @(); $claudeConflicts = @()
 
     foreach ($rel in $srcFiles) {
         $t = Join-Path $Target $rel
         if (-not (Test-Path $t)) { $added += $rel; continue }
         $cur = Get-ComparableSha $Target $rel
         if ($cur -eq (Get-ComparableSha $Source $rel)) { continue }   # 內容已相同，無事可做
+        if (Test-ClaudeConflict $rel $Target $Source $(if ($degraded) { $null } else { $baseline.files })) { $claudeConflicts += $rel; continue }
         $base = if (-not $degraded) { $baseline.files.PSObject.Properties | Where-Object Name -eq $rel | ForEach-Object { $_.Value } | Select-Object -First 1 } else { $null }
         if ((-not $degraded) -and $base -and $base -eq $cur) { $unchanged += $rel } else { $modified += $rel }
     }
@@ -2306,6 +2550,9 @@ function Invoke-Update {
     Say "會覆蓋（你沒動過）：$($unchanged.Count) 個"
     Say "新增：$($added.Count) 個"
     if ($readmeSwap) { Say "另外：$GuideReadmeRel 是舊版的原廠說明（你沒改過），會換成新版的指標頁。" }
+    $claudePlan = Invoke-ClaudeSync $Target $Source $true $claudeConflicts
+    $claudeWork = [bool]($claudePlan -and ($claudePlan.claudeMd -ne 'unchanged' -or $claudePlan.settings -in @('created', 'updated')))
+    $script:Data.claude = $claudePlan
     if ($modified.Count -gt 0) {
         Say ''
         Say "** 你改過的檔（$($modified.Count) 個）** —— 會先備份再覆蓋："
@@ -2332,7 +2579,7 @@ function Invoke-Update {
     }
     Say ''
 
-    if ($unchanged.Count -eq 0 -and $modified.Count -eq 0 -and $added.Count -eq 0 -and $removed.Count -eq 0 -and -not $readmeSwap) {
+    if ($unchanged.Count -eq 0 -and $modified.Count -eq 0 -and $added.Count -eq 0 -and $removed.Count -eq 0 -and -not $readmeSwap -and -not $claudeWork) {
         $script:Data.result = 'up-to-date'
         Say '已經是最新，沒有檔要動。'
         return 0
@@ -2371,6 +2618,7 @@ function Invoke-Update {
     }
     foreach ($rel in $removed) { Remove-Item (Join-Path $Target $rel) -Force -ErrorAction SilentlyContinue }
     if ($readmeSwap) { $script:Data.guidelinesReadme = Update-GuidelinesReadme $Target $Source $false }
+    $script:Data.claude = Invoke-ClaudeSync $Target $Source $false $claudeConflicts
 
     $cfg = Read-JsonFile $cfgPath
     $newAgents = Merge-Config $cfg $Source $srcVer.contract
@@ -2428,6 +2676,7 @@ function Invoke-Update {
 
     $bl = [ordered]@{}
     foreach ($rel in (Get-ToolFileList $Target)) {
+        if ($rel -in $claudeConflicts) { continue }
         $p = Join-Path $Target $rel
         if (Test-Path $p) { $bl[$rel] = Get-ComparableSha $Target $rel }
     }
@@ -2458,6 +2707,14 @@ function Invoke-Update {
 }
 
 function Invoke-Apply {
+    # Claude Code 那半先對齊（不看設定檔 —— 沒有設定檔也一樣要對齊）：產生出來的檔、CLAUDE.md 那一段、.claude/settings.json 的 hooks。
+    $script:Data.claude = $null
+    if (Test-ClaudeInstalled $Target) {
+        $regen = @(Sync-ClaudeGenerated $Target)
+        if ($regen.Count) { Say "Claude Code：照 .codex/agents 與 .agents/skills 重新產生了 $($regen -join '、')" }
+        $script:Data.claude = Invoke-ClaudeSync $Target $Target $false
+        if ($script:Data.claude) { $script:Data.claude['regenerated'] = $regen }
+    }
     $cfgPath = Join-Path $Target $ConfigFile
     $cfg = Read-JsonFile $cfgPath
     if (-not $cfg) {

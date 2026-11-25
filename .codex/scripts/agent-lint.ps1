@@ -28,6 +28,7 @@
 #  13. sdlc.config.json 的 review.maxRounds 是 1–5 的整數、update.check 是認得的值（寫壞時照預設算，症狀是「設定沒生效」）
 #  14. 合法值的單一來源：sdlc.config.schema.json／rules.schema.json 跟各腳本留的常數一致
 #  15. AGENTS.md 整份讀得進 Codex（≤ 28 KiB；超過的尾段會被靜默截掉）
+#  16. Claude Code 那半：claude-settings.json 的 hooks 擋得住；已安裝的專案裡，產生出來的檔、CLAUDE.md 那一段與 .claude/settings.json 的 hooks 跟來源一致
 #
 # v4.0.0 移除的檢查：skill matrix 覆蓋、gate 定義完整性、回傳 shape 對 policy 檔、
 # tier 表對 route-profiles、findings 段落對 template、合併 mode 矛盾、文件 tier 預算。
@@ -49,6 +50,7 @@ param(
     [string]$ConfigSchema      = '.codex/bdd-workflow/sdlc.config.schema.json',
     [string]$RulesSchema       = '.codex/bdd-workflow/rules.schema.json',
     [string]$ScriptDir         = '.codex/scripts',
+    [string]$ClaudeFragment    = '.codex/bdd-workflow/claude-settings.json',
     # 檢查 15 讀使用者層的 project_doc_max_bytes 用。pack 傳空字串：出貨的那一份要在預設上限下讀得完，跟維護者自己怎麼設無關。
     [string]$CodexHome         = $(if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }),
     [switch]$Json
@@ -309,6 +311,10 @@ $artifactContracts = @(
     # v4.33.0：元件規範。sa-analyst 判斷哪幾份適用、orchestrator 把那一行抄進 spec.md（③ 只顯示）、
     # implementer 與 reviewer 照那一行讀 —— 兩邊讀同一批。漏掉任何一方，那份規範就在那一站靜默失效。
     @{ path = 'guidelines/components/';            roles = @('bdd-orchestrator', 'sa-analyst', 'implementer', 'reviewer') }
+    # v5.0.0：系統入口定的 C2 與 ADR。生產者 orchestrator（system-brief、backlog、架構變更）與 sa-analyst（mode: architect 寫
+    # options、c2、adr），消費者 sa-analyst（analyze 照它排做法）、implementer 與 reviewer（照 spec.md「架構」那一行讀 ADR、
+    # 照 Container 表守邊界）。漏掉消費者的症狀不是報錯：越過邊界、違反 ADR 照樣全綠，下一個 feature 卻照 ADR 排做法。
+    @{ path = 'bdd-docs/architecture/';            roles = @('bdd-orchestrator', 'sa-analyst', 'implementer', 'reviewer') }
 )
 foreach ($c in $artifactContracts) {
     $lit = [regex]::Escape($c.path)
@@ -682,6 +688,112 @@ if (Test-Path $OrchestratorFile) {
     if ($agentsBytes -gt $agentsMax) {
         Add-V 'agents-md-too-large' "$OrchestratorFile 是 $agentsBytes bytes（以 CRLF 計），門檻 $agentsMax（Codex 只讀前 $docLimit）" `
               "縮到門檻以內：只留模型照做需要的，理由搬進 docs/design-rationale.md —— 超過的尾段被靜默截掉，而子代理每次 spawn 也收到整份。自己合進了大段內容的專案：那段可以搬到 ~/.codex/AGENTS.md（另計），或在 ~/.codex/config.toml 調高 project_doc_max_bytes"
+    }
+}
+
+# ---- 16. Claude Code 那半（v5.1.0）----
+# 守的都是「Claude Code 那邊靜默失效、Codex 這邊一切正常」的形狀 —— 同一個 repo 裡用兩種工具的人跑的是兩套規則，而誰都看不出來。
+#   (a) claude-settings.json（install 併進 .claude/settings.json 的那一份）真的擋得住：四支 gate 都在、matcher 攔得到 Claude Code
+#       實際的工具名稱、指令是 PowerShell 的寫法且宣告 shell: powershell、把 exit 2 傳得出去。跟檢查 12 對 Codex 守的是同一組事；
+#       工具名稱與 Windows 上的叫法（pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "<command>"）是 2.1.330 實測的。
+#   (b) 已安裝的專案（.claude/agents/ 有這套的子代理）：產生出來的檔跟 toml／skills 一致、CLAUDE.md 有那一段、.claude/settings.json 有那幾支 hook。
+#       這個 repo 自己沒有（.claude/ 是維護者的 Claude Code 設定），所以 (b) 只在消費端跑。
+$claudeLib = Join-Path $ScriptDir 'lib/claude-code.ps1'
+if (Test-Path -LiteralPath $claudeLib) { . $claudeLib }
+if ((Get-Command Get-ClaudeExpectedFiles -CommandType Function -ErrorAction Ignore) -and (Test-Path -LiteralPath $ClaudeFragment)) {
+    $claudeFix = '跑 pwsh .codex/scripts/sdlc.ps1 apply —— 它照 .codex/ 與 .agents/ 重新產生 Claude Code 那半，區塊以外、你自己的設定不動'
+    $frag = $null
+    try { $frag = Get-Content -LiteralPath $ClaudeFragment -Raw -Encoding UTF8 | ConvertFrom-Json } catch { }
+    if (-not $frag -or -not $frag.hooks) {
+        Add-V 'claude-settings-unparsable' $ClaudeFragment '修正 JSON 格式 —— install 讀不到它時 Claude Code 那邊一支 hook 都不會裝'
+    } else {
+        $mustMatchClaude = [ordered]@{
+            'handoff-lint.ps1'   = @('Agent', 'SendMessage')
+            'dlp-gate.ps1'       = @('Edit', 'Write', 'Bash', 'PowerShell')
+            'guideline-gate.ps1' = @('Edit', 'Write', 'Bash', 'PowerShell')
+            'build-check.ps1'    = @('Edit', 'Write')
+        }
+        $seenClaude = @{}
+        foreach ($ev in $frag.hooks.PSObject.Properties) {
+            foreach ($group in @($ev.Value)) {
+                foreach ($h in @($group.hooks)) {
+                    $cmd = [string]$h.command
+                    $sm = [regex]::Match($cmd, '&\s*\./(\.codex/scripts/[a-z0-9-]+\.ps1)')
+                    if (-not $sm.Success) { continue }
+                    $script = $sm.Groups[1].Value
+                    $leaf = Split-Path $script -Leaf
+                    $seenClaude[$leaf] = $true
+                    $label = "$ClaudeFragment：$($ev.Name) → $leaf"
+                    $want = "Set-Location -LiteralPath `$env:CLAUDE_PROJECT_DIR; `$env:PSExecutionPolicyPreference='Bypass'; & ./$script; exit `$LASTEXITCODE"
+                    if (-not (Test-Path -LiteralPath $script)) {
+                        Add-V 'claude-hook-script-missing' "$label：$script" '修正路徑 —— 腳本不存在時 hook 以錯誤收場，Claude Code 當成非阻斷的錯誤，什麼都不會擋'
+                    }
+                    if ([string]$h.shell -ne 'powershell') {
+                        Add-V 'claude-hook-shell' "$label 沒有宣告 shell: powershell" "補上 `"shell`": `"powershell`" —— 指令是 PowerShell 的寫法；沒有它，Windows 上由 Git Bash 跑、macOS／Linux 由 sh 跑，每次都只報錯、什麼都不擋"
+                    } elseif ($cmd -notmatch ';\s*exit\s+\$LASTEXITCODE\s*$') {
+                        Add-V 'claude-hook-exit-code' "$label 沒有以 exit `$LASTEXITCODE 結尾" "改成 $want —— 少了它，exit 2 可能被外層的 pwsh -Command 回報成 1：Claude Code 當成非阻斷的錯誤，阻斷與回饋全部失效"
+                    } elseif ($cmd -notmatch '(?i)PSExecutionPolicyPreference\s*=\s*["'']?Bypass') {
+                        Add-V 'claude-hook-execution-policy' "$label 沒有繞過執行原則" "改成 $want —— zip 解壓的腳本帶下載標記；今天 Claude Code 自己帶了 -ExecutionPolicy Bypass，換一版不帶就是 RemoteSigned 擋下、強制層靜默消失"
+                    } elseif ($cmd -match '(?i)(^|;)\s*(&\s*)?["'']?pwsh(\.exe)?["'']?\s') {
+                        Add-V 'claude-hook-nested-pwsh' "$label 又起了一個 pwsh" "改成 $want —— Claude Code 已經用 pwsh 包了一層，再起一個是每次工具呼叫多付一次 pwsh 冷啟動（約 1 秒）"
+                    }
+                    if ($mustMatchClaude.Contains($leaf)) {
+                        foreach ($tool in $mustMatchClaude[$leaf]) {
+                            if (-not (Test-ClaudeMatcher ([string]$group.matcher) $tool)) {
+                                Add-V 'claude-hook-matcher-misses-tool' "$label：matcher `"$($group.matcher)`" 攔不到 $tool" `
+                                      "matcher 加上 $tool —— Claude Code 回報的工具名稱是 $tool（2.1.330 實測），攔不到就代表經它的委派或寫檔完全不查"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        foreach ($leaf in $mustMatchClaude.Keys) {
+            if (-not $seenClaude.ContainsKey($leaf)) {
+                Add-V 'claude-hook-missing' "$ClaudeFragment 沒有跑 $leaf 的 hook" "補上 —— .codex/hooks.json 裡的每一支 gate 在 Claude Code 那邊都要有一條，不然那一道只有用 Codex 的人有"
+            }
+        }
+
+        # (b) 已安裝的專案
+        $expected = Get-ClaudeExpectedFiles '.'
+        $installedAgents = @($expected.Keys | Where-Object { $_ -like "$ClaudeAgentsDir/*" -and (Test-Path -LiteralPath $_ -PathType Leaf) })
+        if ($installedAgents.Count -gt 0) {
+            foreach ($rel in $expected.Keys) {
+                if (-not (Test-Path -LiteralPath $rel -PathType Leaf)) {
+                    Add-V 'claude-file-missing' $rel "$claudeFix（少了這個檔，Claude Code 那邊沒有這個子代理或 skill）"
+                } elseif ((Get-ClaudeComparableText ([IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $rel).Path))) -cne (Get-ClaudeComparableText $expected[$rel])) {
+                    $from = if ($rel -like "$ClaudeAgentsDir/*") { ".codex/agents/$([IO.Path]::GetFileNameWithoutExtension($rel)).toml" } else { '.agents/skills/' + $rel.Substring($ClaudeSkillsDir.Length + 1) }
+                    Add-V 'claude-file-drift' "$rel 跟 $from 算出來的不一樣" `
+                          "規則改在 $from，不要改 .claude/ 底下這一份；改完 $claudeFix。是你自己的同名子代理或 skill → 改名或搬走（流程要用這個名字）"
+                }
+            }
+            $blockText = Get-ClaudeBlock
+            $md = if (Test-Path -LiteralPath $ClaudeMdRel -PathType Leaf) { [IO.File]::ReadAllText((Resolve-Path -LiteralPath $ClaudeMdRel).Path) -replace "`r`n", "`n" } else { '' }
+            if (-not $md.Contains($blockText)) {
+                Add-V 'claude-md-block-missing' "$ClaudeMdRel 沒有這一版的那一段（匯入 AGENTS.md 與 $ClaudeSectionRel）" `
+                      "$claudeFix —— Claude Code 有 CLAUDE.md 時不讀 AGENTS.md，少了這一段，用 Claude Code 的人整套流程不會啟動"
+            }
+            $settings = $null
+            if (Test-Path -LiteralPath $ClaudeSettingsRel -PathType Leaf) { try { $settings = Get-Content -LiteralPath $ClaudeSettingsRel -Raw -Encoding UTF8 | ConvertFrom-Json } catch { } }
+            foreach ($ev in $frag.hooks.PSObject.Properties) {
+                foreach ($group in @($ev.Value)) {
+                    foreach ($h in @($group.hooks)) {
+                        $present = $false
+                        if ($settings -and $settings.PSObject.Properties['hooks'] -and $settings.hooks.PSObject.Properties[$ev.Name]) {
+                            foreach ($g in @($settings.hooks.($ev.Name))) {
+                                if ([string]$g.matcher -cne [string]$group.matcher) { continue }
+                                if (@(@($g.hooks) | Where-Object { [string]$_.command -ceq [string]$h.command -and [string]$_.shell -ceq [string]$h.shell }).Count) { $present = $true }
+                            }
+                        }
+                        if (-not $present) {
+                            $sm = [regex]::Match([string]$h.command, '[a-z0-9-]+\.ps1')
+                            Add-V 'claude-hooks-missing' "$ClaudeSettingsRel 沒有 $($ev.Name) → $($sm.Value)（matcher `"$($group.matcher)`"）" `
+                                  "$claudeFix —— 少了它，Claude Code 那邊這一道 gate 不跑，而且沒有任何提示（.claude/settings.json 有註解時它不改，照 $ClaudeFragment 手動併）"
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
