@@ -1169,6 +1169,24 @@ Describe-Suite 'sdlc / guidelines 檢查只讀「專案規範」那一節' {
         } finally { Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
+    It-Should '其他檔名的規範檔：implementer 與 reviewer 都用 guideline-must.ps1 → 有讀者；沒用 → 照舊報 orphan（5.3.0）' {
+        $with = "### 專案規範`n`n讀 ``coding.md`` 與其他檔名的頂層 .md；回報前跑 guideline-must.ps1 逐條對。`n"
+        $rel = New-SdlcRelease 'r-gx' -Agents @('implementer', 'reviewer') -AgentBody $with; $t = New-SdlcTarget 't-gx'
+        New-SdlcFile (Join-Path $t 'guidelines/coding.md') "## MUST`n- x`n"
+        New-SdlcFile (Join-Path $t 'guidelines/security.md') "## MUST`n- 密碼一律雜湊`n"
+        try {
+            $j = Invoke-SdlcJson install @{ Source = $rel; Target = $t }
+            Assert-Equal 0 @($j.data.guidelines | Where-Object code -eq 'orphan').Count "每次都會讀的 security.md 被報成沒人讀：$(@($j.data.guidelines | ForEach-Object text) -join ' | ')"
+            $rel = New-SdlcRelease 'r-gy' -Agents @('implementer', 'reviewer') -AgentBody "### 專案規範`n`n讀 ``coding.md``。`n"; $t = New-SdlcTarget 't-gy'
+            New-SdlcFile (Join-Path $t 'guidelines/coding.md') "## MUST`n- x`n"
+            New-SdlcFile (Join-Path $t 'guidelines/security.md') "## MUST`n- 密碼一律雜湊`n"
+            $j = Invoke-SdlcJson install @{ Source = $rel; Target = $t }
+            $o = @($j.data.guidelines | Where-Object code -eq 'orphan')
+            Assert-Equal 1 $o.Count '沒有用 guideline-must.ps1 的版本，沒人讀的 security.md 沒被報出來'
+            Assert-Match 'security\.md' $o[0].text
+        } finally { Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
     It-Should '真的缺規範檔時照樣報（證明上一條不是把檢查整個關掉）' {
         $body = "### 專案規範`n`n讀 ``api.md`` 與 ``sql.md``。`n"
         $rel = New-SdlcRelease 'r-gm' -AgentBody $body; $t = New-SdlcTarget 't-gm'

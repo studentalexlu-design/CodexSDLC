@@ -419,8 +419,13 @@ Describe-Suite 'delivery-check / 寫檔時那兩道 gate 交付前再跑一次�
 
             Write-DcFile 'bdd-docs/cancel-order/spec.md' ($DcSpecBody + "`n- 元件規範：guidelines/components/kafka.md`n" + $DcDelivery)
             Write-DcFile 'TestResults/run.trx' (New-DcTrx @('未出貨的訂單可以取消', '已出貨的訂單不能取消'))
+            # 列進 spec.md 的元件規範，它的 MUST 也要在審核的「規範核對」逐條判過（5.3.0）
             $r = Invoke-Dc
-            Assert-Equal 0 $r.exit "列了還是紅：$($r.stdout)"
+            Assert-Equal 2 $r.exit '列了，但審核沒逐條判 kafka.md 的 MUST，卻交付得出去'
+            Assert-Match 'components/kafka\.md#M1' (@(@($r.json.problems | Where-Object code -eq 'guideline-check-missing')[0].items) -join ' ')
+            Write-DcFile 'bdd-docs/cancel-order/review.md' ($DcReviewPass + "`n## 規範核對`n- components/kafka.md#M1：符合`n")
+            $r = Invoke-Dc
+            Assert-Equal 0 $r.exit "列了、也逐條判過，還是紅：$($r.stdout)"
             Assert-Equal 'passed' $r.json.gates.components
         } finally { Remove-Item $DcRoot -Recurse -Force -ErrorAction SilentlyContinue }
     }
@@ -465,6 +470,38 @@ Describe-Suite 'delivery-check / UI 驗收方式（gherkin-check 第 6 項帶上
             $g = @($r.json.problems | Where-Object code -eq 'gherkin')[0]
             Assert-Match '沒有在驗收方式宣告的 project 通過：未出貨的訂單可以取消（chromium）' (@($g.items) -join '|')
         } finally { Remove-Item $DcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    # 5.2.1：spec 一個後端區塊、一個前端區塊，各落一份 .feature。delivery-check 帶 -AllFeatures 叫 gherkin-check ——
+    # 少落一層的那一份要紅；兩份都在、兩套結果都給就綠（以前兩份 .feature 都被要求含全部情境，後端還被要 Chromium 的證據）。
+    It-Should '前後端兩個區塊：UI 那份 .feature 還沒落地 → 紅、指名那個區塊；兩份都在、兩套結果都給 → 綠' {
+        $fence = '```'
+        $uiFeature = "# feature-id: cancel-order`nFeature: 取消訂單畫面`n  Scenario: 在訂單頁按取消`n    Given 客戶在訂單 1001 的頁面`n    When 客戶按「取消訂單」`n    Then 畫面顯示「訂單已取消」`n"
+        $spec = $DcSpecBody + "`n`n${fence}gherkin`n$uiFeature$fence`n`n驗收層：UI（瀏覽器）`n驗收方式：playwright｜chromium｜1280x800｜後端：真實`n" + $DcDelivery
+        $junit = '<testsuites id="" name=""><testsuite name="cancel-order.feature.spec.js" hostname="chromium" tests="1" skipped="0">' +
+                 '<testcase name="取消訂單畫面 › 在訂單頁按取消" /></testsuite></testsuites>'
+        $wrapper = "$DcRoot-run.ps1"
+        try {
+            New-DcProject -spec $spec
+            (Get-Item (Join-Path $DcRoot 'TestResults/run.trx')).LastWriteTimeUtc = [DateTime]::UtcNow.AddMinutes(1)
+            $r = Invoke-Dc
+            Assert-Equal 2 $r.exit "前端那一層的 .feature 還沒落地卻交付得出去：$($r.stdout)"
+            $g = @($r.json.problems | Where-Object code -eq 'gherkin')[0]
+            Assert-Match '沒有任何 \.feature 涵蓋的區塊：第 2 個（驗收層：UI（瀏覽器））' (@($g.items) -join '|')
+            Assert-True (-not ((@($g.items) -join '|') -match 'spec 的 scenario 不在 \.feature 裡')) "後端那份被要求含前端的情境：$(@($g.items) -join '|')"
+
+            Write-DcFile 'web/tests/cancel-order.feature' $uiFeature
+            Write-DcFile 'web/test-results/junit.xml' $junit
+            (Get-Item (Join-Path $DcRoot 'web/test-results/junit.xml')).LastWriteTimeUtc = [DateTime]::UtcNow.AddMinutes(2)
+            # 兩份結果檔：Invoke-Script 只傳得了字串，包一層在同一個行程裡用陣列叫（包裝檔放在 $DcRoot 外面，免得它比結果檔新）
+            [IO.File]::WriteAllText($wrapper, "& '$($DcScript -replace "'", "''")' -FeatureId cancel-order -TestResults @('TestResults/run.trx', 'web/test-results/junit.xml') -Json`nexit `$LASTEXITCODE`n", $DcUtf8)
+            Push-Location $DcRoot
+            try { $r = Invoke-Script $wrapper } finally { Pop-Location }
+            Assert-Equal 0 $r.exit "兩層都落地、兩套結果都給，應該交付得出去：$($r.stdout) $($r.stderr)"
+        } finally {
+            Remove-Item $DcRoot -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item $wrapper -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 
@@ -571,6 +608,58 @@ Describe-Suite 'delivery-check / 架構：有 c2-containers.md 時核對 spec.md
             $r = Invoke-Dc
             Assert-Equal 2 $r.exit
             Assert-True ('dlp-residual' -in $r.codes) 'architecture/ 沒被掃'
+        } finally { Remove-Item $DcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+Describe-Suite 'delivery-check / 規範核對：每一條 MUST 都判過、SHOULD 偏離寫進交付（5.3.0）' {
+    # 規範只在動手前讀一次、寫到後面就被沖淡，事後被問又認得出那一條 —— 缺的是逐條對照。reviewer 照 guideline-must.ps1 的
+    # 編號逐條判，這裡核對有沒有每條都判；[建議] 引用的 SHOULD 編號要寫進交付，使用者在 ⑥ 就看得到這一版沒照哪幾條。
+    $DcCoding = "# 程式碼規範`n`n## MUST`n`n- 例外不得吞掉。`n- 不得寫死連線字串。`n`n## SHOULD`n`n- 一個函式做一件事。`n"
+    $DcSql = "# SQL 規範`n`n## MUST`n`n- 一律參數化。`n"
+    $DcChecks = "## 規範核對`n- coding.md#M1：符合`n- coding.md#M2：不適用 —— 這次沒有連線設定`n- sql.md：不適用 —— 沒動到查詢或 schema`n"
+    # 專案寫好之後才放 guidelines/：它是新檔、比結果檔新，所以結果檔的時間往後挪（不然 gherkin-check 會判過期）
+    function New-DcGuidelineProject([string]$review, [string]$spec = ($DcSpecBody + $DcDelivery)) {
+        New-DcProject -spec $spec -review $review
+        Write-DcFile 'guidelines/coding.md' $DcCoding
+        Write-DcFile 'guidelines/sql.md' $DcSql
+        (Get-Item (Join-Path $DcRoot 'TestResults/run.trx')).LastWriteTimeUtc = [DateTime]::UtcNow.AddMinutes(1)
+    }
+
+    It-Should 'review.md 沒有逐條判每一條 MUST → 紅、指名缺哪幾條；補齊（sql.md 整份寫不適用）→ 綠' {
+        try {
+            New-DcGuidelineProject $DcReviewPass
+            $r = Invoke-Dc
+            Assert-Equal 2 $r.exit "沒有規範核對卻交付得出去：$($r.stdout)"
+            $g = @($r.json.problems | Where-Object code -eq 'guideline-check-missing')[0]
+            Assert-True ($null -ne $g) "沒有報 guideline-check-missing：$(@($r.codes) -join ',')"
+            Assert-Match '沒有「## 規範核對」' $g.detail
+            Assert-Match 'coding\.md#M1.*coding\.md#M2.*sql\.md#M1' (@($g.items) -join '|')
+
+            New-DcGuidelineProject ($DcReviewPass + "`n## 規範核對`n- coding.md#M1：符合`n")
+            $r = Invoke-Dc
+            Assert-Equal 2 $r.exit '只判了一條也交付得出去'
+            $g = @($r.json.problems | Where-Object code -eq 'guideline-check-missing')[0]
+            Assert-Match '少了 2 條' $g.detail
+
+            New-DcGuidelineProject ($DcReviewPass + "`n" + $DcChecks)
+            $r = Invoke-Dc
+            Assert-Equal 0 $r.exit "每條都判了，應該綠：$($r.stdout) $($r.stderr)"
+            Assert-Equal 3 $r.json.guidelines.must
+        } finally { Remove-Item $DcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '[建議] 引用的 SHOULD 編號沒寫進交付 → 紅；寫了 → 綠' {
+        $review = "VERDICT: PASS`n`n## 發現`n1. [建議] src/Orders/CancelService.cs:12 —— 違反 coding.md#S1：Cancel 做了查詢、驗證、寫入三件事`n   會怎麼壞：不會壞，只是難改`n`n## 沒問題的部分`n都好。`n`n" + $DcChecks
+        try {
+            New-DcGuidelineProject $review
+            $r = Invoke-Dc
+            Assert-Equal 2 $r.exit "沒照的 SHOULD 沒寫進交付卻交付得出去：$($r.stdout)"
+            Assert-Match '規範偏離：coding\.md#S1' (@($r.json.delivery.missing) -join '|')
+
+            New-DcGuidelineProject $review ($DcSpecBody + $DcDelivery + "- 規範偏離：coding.md#S1 —— CancelService.Cancel 做了三件事，這次不拆`n")
+            $r = Invoke-Dc
+            Assert-Equal 0 $r.exit "寫進交付了，應該綠：$($r.stdout) $($r.stderr)"
         } finally { Remove-Item $DcRoot -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }

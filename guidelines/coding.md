@@ -4,8 +4,14 @@
 >
 > **格式與命名交給 formatter 與 linter，不要寫在這裡。** 寫進來的代價是每次 `implementer` 委派都付一次 token，
 > 而且 `reviewer` 會拿它去佔用有限的修正輪（預設 3 輪）。這份只留「工具查不到、但交出去會出事」的東西。
+> 前提是 build 會跑那個 linter —— 工作流本身不跑；build 不跑的，判得出來的寫進 `rules.json`，判不出來的寫成下面的條文。
 >
-> 讀這份的是 `implementer` 與 `reviewer`。上限 150 行。
+> 讀這份的是 `implementer` 與 `reviewer`（`sa-analyst` 只讀 MUST）。上限 150 行。新增的條文放進 `## MUST` 或 `## SHOULD`。
+
+## 這裡不管的事
+
+- **縮排、括號、命名大小寫、import 順序** —— formatter／linter 的事。寫進來只會讓審核在風格上空轉。
+- **目錄怎麼擺、分幾層** —— 現況，`sa-analyst` 查完寫進 `bdd-docs/project-map.md`。
 
 ## MUST
 
@@ -25,8 +31,3 @@
 - 非同步一路到底，不得在同步方法裡 block 等待非同步結果。
 - 記錄日誌時帶得上關聯 id；**不得把個資或憑證寫進日誌**。
 - 註解寫「為什麼」，不寫「做了什麼」——「做了什麼」讀程式碼就知道，而它會過期。
-
-## 這裡不管的事
-
-- **縮排、括號、命名大小寫、import 順序** —— formatter／linter 的事。寫進來只會讓審核在風格上空轉。
-- **目錄怎麼擺、分幾層** —— 現況，`sa-analyst` 查完寫進 `bdd-docs/project-map.md`。

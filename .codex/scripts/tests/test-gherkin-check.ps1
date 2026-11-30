@@ -648,3 +648,170 @@ Describe-Suite 'gherkin-check / 驗收方式：UI 用什麼驗，③ 定下來�
         } finally { Remove-Item $GcRoot -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
+
+Describe-Suite 'gherkin-check / 同一次迭代好幾個區塊（後端 HTTP API ＋ 前端瀏覽器 UI，各落成一份 .feature）' {
+    # 5.2.1 以前三個問題：區塊全部併起來比（兩份 .feature 都被要求含全部情境）；驗收層取整段最後一行（後端被要 Chromium
+    # 的證據，順序反過來時 UI 的檢查整個關掉 —— 假綠燈）；過期拿全部結果檔裡最舊的比（前端最新的 JUnit 被後端的 TRX 拖累）。
+    $fence = '```'
+    $TbApiBody = "# feature-id: cancel-order`nFeature: 取消訂單 API`n  Scenario: 未出貨的訂單可以取消`n    Given 訂單 1001 的狀態是「已付款」`n    When 客戶取消訂單 1001`n    Then 訂單 1001 的狀態變成「已取消」`n`n  Scenario: 已出貨的訂單不能取消`n    Given 訂單 1002 的狀態是「已出貨」`n    When 客戶取消訂單 1002`n    Then 系統拒絕並顯示「已出貨的訂單不能取消」`n"
+    $TbUiBody  = "# feature-id: cancel-order`nFeature: 取消訂單畫面`n  Scenario: 在訂單頁按取消`n    Given 客戶在訂單 1001 的頁面`n    When 客戶按「取消訂單」`n    Then 畫面顯示「訂單已取消」`n`n  Scenario: 已出貨的訂單看不到取消鈕`n    Given 客戶在訂單 1002 的頁面`n    Then 畫面上沒有「取消訂單」`n"
+    $TbApiTail = "`n驗收層：HTTP API`n"
+    $TbUiTail  = "`n驗收層：UI（瀏覽器）`n驗收方式：playwright｜chromium｜1280x800｜後端：真實`n"
+    $TbUiTitles = @('在訂單頁按取消', '已出貨的訂單看不到取消鈕')
+
+    function Get-TwoBlockSpec([switch]$UiFirst, [string]$uiText = $TbUiBody, [string]$uiTail = $TbUiTail) {
+        $api = "${fence}gherkin`n$TbApiBody$fence`n$TbApiTail"
+        $ui  = "${fence}gherkin`n$uiText$fence`n$uiTail"
+        $blocks = if ($UiFirst) { "$ui`n$api" } else { "$api`n$ui" }
+        return "# cancel-order —— 客戶可以取消還沒出貨的訂單`n`n## 驗收條件`n`n$blocks"
+    }
+    function New-TwoBlockProject([string]$spec, [string]$apiFeature = $TbApiBody, [string]$uiFeature = $TbUiBody) {
+        Remove-Item $GcRoot -Recurse -Force -ErrorAction SilentlyContinue
+        $files = @{
+            'bdd-docs/cancel-order/spec.md'      = $spec
+            'tests/Features/CancelOrder.feature' = $apiFeature
+            'web/tests/cancel-order.feature'     = $uiFeature
+            'src/OrderService.cs'                = 'class OrderService {}'
+            'web/src/OrderPage.tsx'              = 'export const OrderPage = () => null'
+        }
+        foreach ($k in $files.Keys) {
+            $full = Join-Path $GcRoot $k
+            New-Item -ItemType Directory -Path (Split-Path $full) -Force | Out-Null
+            [IO.File]::WriteAllText($full, $files[$k], $GcUtf8)
+        }
+        Push-Location $GcRoot
+        try {
+            git init -q 2>$null; git add -A 2>$null
+            git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -q -m base 2>$null
+        } finally { Pop-Location }
+    }
+    function Write-ApiTrx([int]$minutes = 1) {
+        $p = Join-Path $GcRoot 'TestResults/api.trx'
+        New-Item -ItemType Directory -Path (Split-Path $p) -Force | Out-Null
+        [IO.File]::WriteAllText($p, (New-GcTrx @{ '未出貨的訂單可以取消' = 'Passed'; '已出貨的訂單不能取消' = 'Passed' }), $GcUtf8)
+        (Get-Item $p).LastWriteTimeUtc = [DateTime]::UtcNow.AddMinutes($minutes)
+        return 'TestResults/api.trx'
+    }
+    function Write-UiJunit([string]$project = 'chromium', [int]$minutes = 2) {
+        $cases = ($TbUiTitles | ForEach-Object { "<testcase name=""取消訂單畫面 › $_"" classname=""cancel-order.feature.spec.js""></testcase>" }) -join ''
+        $p = Join-Path $GcRoot 'web/test-results/junit.xml'
+        New-Item -ItemType Directory -Path (Split-Path $p) -Force | Out-Null
+        [IO.File]::WriteAllText($p, "<testsuites id="""" name=""""><testsuite name=""cancel-order.feature.spec.js"" hostname=""$project"" tests=""2"" skipped=""0"">$cases</testsuite></testsuites>", $GcUtf8)
+        (Get-Item $p).LastWriteTimeUtc = [DateTime]::UtcNow.AddMinutes($minutes)
+        return 'web/test-results/junit.xml'
+    }
+    # 好幾份 .feature／結果檔一起給（delivery-check 的叫法）：Invoke-Script 只傳得了字串，包一層、在同一個行程裡用陣列叫。
+    # 包裝檔放在 $GcRoot 外面 —— 放裡面的話它自己就是一個「比結果檔新的檔」。
+    function Invoke-GcMany([string[]]$features, [string[]]$results = @(), [switch]$All) {
+        $q = { param($xs) (@($xs | ForEach-Object { "'" + ($_ -replace "'", "''") + "'" })) -join ',' }
+        $line = "& '$($GcScript -replace "'", "''")' -Feature @($(& $q $features))"
+        if ($results.Count) { $line += " -TestResults @($(& $q $results))" }
+        if ($All) { $line += ' -AllFeatures' }
+        $wrapper = "$GcRoot-run.ps1"
+        [IO.File]::WriteAllText($wrapper, "$line -Json`nexit `$LASTEXITCODE`n", $GcUtf8)
+        Push-Location $GcRoot
+        try {
+            $r = Invoke-Script $wrapper
+            $r | Add-Member -NotePropertyName json -NotePropertyValue $(try { $r.stdout | ConvertFrom-Json } catch { $null })
+            return $r
+        } finally { Pop-Location; Remove-Item $wrapper -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '每份 .feature 只比它自己那個區塊；後端不被要 Chromium 的證據（區塊順序兩種都一樣）' {
+        try {
+            foreach ($uiFirst in $false, $true) {
+                New-TwoBlockProject (Get-TwoBlockSpec -UiFirst:$uiFirst)
+                $r = Invoke-Gc @{ Feature = 'tests/Features/CancelOrder.feature'; TestResults = (Write-ApiTrx) }
+                Assert-Equal 0 $r.exit "後端那份應該只比 API 區塊（UI 在前=$uiFirst）：$($r.stdout) $($r.stderr)"
+                Assert-True ($null -eq $r.json.results[0].ui_method) "後端那份拿到了 UI 區塊的驗收方式（UI 在前=$uiFirst）"
+                Assert-Equal $(if ($uiFirst) { 2 } else { 1 }) @($r.json.results[0].blocks)[0]
+                $r = Invoke-Gc @{ Feature = 'web/tests/cancel-order.feature'; TestResults = (Write-UiJunit) }
+                Assert-Equal 0 $r.exit "前端那份應該只比 UI 區塊（UI 在前=$uiFirst）：$($r.stdout) $($r.stderr)"
+                Assert-Equal 'playwright' $r.json.results[0].ui_method.kind
+            }
+        } finally { Remove-Item $GcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should 'UI 區塊寫在前面時，UI 的檢查照樣開著（以前取到最後一個區塊的 HTTP API、整個關掉 —— 假綠燈）' {
+        try {
+            New-TwoBlockProject (Get-TwoBlockSpec -UiFirst)
+            $r = Invoke-Gc @{ Feature = 'web/tests/cancel-order.feature'; TestResults = (Write-UiJunit -project 'firefox') }
+            Assert-Equal 2 $r.exit "沒在 chromium 跑卻通過：$($r.stdout)"
+            Assert-Equal 2 @($r.json.results[0].ui_projects_missing).Count
+            New-TwoBlockProject (Get-TwoBlockSpec -UiFirst -uiTail "`n驗收層：UI（瀏覽器）`n")
+            $r = Invoke-Gc @{ Feature = 'web/tests/cancel-order.feature' }
+            Assert-Equal 2 $r.exit "UI 區塊沒寫驗收方式卻通過：$($r.stdout)"
+            Assert-Match '第 1 個區塊：驗收層是 UI，卻沒有「驗收方式」' (@($r.json.results[0].ui_method_problems) -join '|')
+        } finally { Remove-Item $GcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '對到哪個區塊就要含那個區塊的全部情境；另一個區塊的情境不算缺' {
+        $partial = $TbUiBody -replace '(?s)\n  Scenario: 已出貨的訂單看不到取消鈕.*$', "`n"
+        try {
+            New-TwoBlockProject (Get-TwoBlockSpec) -uiFeature $partial
+            $r = Invoke-Gc @{ Feature = 'web/tests/cancel-order.feature' }
+            Assert-Equal 2 $r.exit "UI 區塊少落一條卻通過：$($r.stdout)"
+            Assert-Equal '已出貨的訂單看不到取消鈕' (@($r.json.results[0].missing_scenarios) -join '|')
+        } finally { Remove-Item $GcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '-AllFeatures：有區塊沒有任何 .feature 涵蓋 → 紅，指名區塊與驗收層；兩份都給 → 綠' {
+        try {
+            New-TwoBlockProject (Get-TwoBlockSpec)
+            $trx = Write-ApiTrx; $junit = Write-UiJunit
+            $r = Invoke-GcMany @('tests/Features/CancelOrder.feature') @($trx) -All
+            Assert-Equal 2 $r.exit "少落一層的 .feature 卻通過：$($r.stdout) $($r.stderr)"
+            $u = @($r.json.uncovered_blocks)
+            Assert-Equal 1 $u.Count
+            Assert-Equal 2 $u[0].block
+            Assert-Equal 'UI（瀏覽器）' $u[0].layer
+            Assert-Equal ($TbUiTitles -join '|') (@($u[0].scenarios) -join '|')
+            $r = Invoke-GcMany @('tests/Features/CancelOrder.feature', 'web/tests/cancel-order.feature') @($trx, $junit) -All
+            Assert-Equal 0 $r.exit "兩層都落地、都通過，應該綠：$($r.stdout) $($r.stderr)"
+        } finally { Remove-Item $GcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '同一個情境標題出現在兩個區塊 → 紅（spec 的問題，回 ③）' {
+        $dupUi = $TbUiBody -replace '在訂單頁按取消', '未出貨的訂單可以取消'
+        try {
+            New-TwoBlockProject (Get-TwoBlockSpec -uiText $dupUi) -uiFeature $dupUi
+            $r = Invoke-Gc @{ Feature = 'web/tests/cancel-order.feature' }
+            Assert-Equal 2 $r.exit "標題跨區塊重複卻通過：$($r.stdout)"
+            Assert-Match '同一個情境標題出現在第 1、2 個 Gherkin 區塊：未出貨的訂單可以取消' (@($r.json.results[0].spec_problems) -join '|')
+            Assert-Equal 0 @($r.json.results[0].missing_scenarios | Where-Object { $_ }).Count   # 對區塊靠不重複的那條，不會把 API 區塊算成缺
+        } finally { Remove-Item $GcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '過期只拿對到這份 .feature 的結果檔比：前端最新的 JUnit 不被後端的 TRX 拖累；前端改在後端測試之後，後端照樣紅（刻意、不對稱）' {
+        try {
+            New-TwoBlockProject (Get-TwoBlockSpec)
+            $trx = Write-ApiTrx -minutes 1
+            $src = Join-Path $GcRoot 'web/src/OrderPage.tsx'
+            [IO.File]::WriteAllText($src, 'export const OrderPage = () => <button/>', $GcUtf8)
+            (Get-Item $src).LastWriteTimeUtc = [DateTime]::UtcNow.AddMinutes(2)
+            $junit = Write-UiJunit -minutes 3
+            $r = Invoke-GcMany @('tests/Features/CancelOrder.feature', 'web/tests/cancel-order.feature') @($trx, $junit) -All
+            Assert-Equal 2 $r.exit "後端的結果比前端的改動舊卻通過：$($r.stdout)"
+            $apiRes = @($r.json.results | Where-Object { $_.feature -like 'tests/*' })[0]
+            $uiRes  = @($r.json.results | Where-Object { $_.feature -like 'web/*' })[0]
+            Assert-True $uiRes.passed "前端的 JUnit 最新，卻被後端較早的 TRX 拖成過期：$(@($uiRes.stale_results_newer) -join '|')"
+            Assert-Equal 'web/src/OrderPage.tsx' (@($apiRes.stale_results_newer) -join '|')
+            Assert-Equal 'TestResults/api.trx' $apiRes.stale_reference
+        } finally { Remove-Item $GcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '-AllFeatures：不含這次任何情境的 .feature（前幾次迭代的）不要求這次的情境；沒給 -AllFeatures 照舊要求' {
+        $spec = $GcSpec + "`n`n## 迭代 2 —— 已出貨可以退貨`n`n${fence}gherkin`n# feature-id: cancel-order`nFeature: 退貨`n  Scenario: 已出貨的訂單改走退貨`n    Given 訂單 1003 的狀態是「已出貨」`n    When 客戶申請退貨 1003`n    Then 系統建立退貨單`n$fence`n"
+        $ret = "# feature-id: cancel-order`nFeature: 退貨`n  Scenario: 已出貨的訂單改走退貨`n    Given 訂單 1003 的狀態是「已出貨」`n    When 客戶申請退貨 1003`n    Then 系統建立退貨單`n"
+        try {
+            New-GcProject -spec $spec
+            [IO.File]::WriteAllText((Join-Path $GcRoot 'tests/Features/Return.feature'), $ret, $GcUtf8)
+            $r = Invoke-GcMany @('tests/Features/CancelOrder.feature', 'tests/Features/Return.feature') -All
+            Assert-Equal 0 $r.exit "迭代 1 的那份被要求含迭代 2 的情境：$($r.stdout) $($r.stderr)"
+            Assert-Equal 0 @($r.json.results[0].blocks).Count
+            $r = Invoke-Gc
+            Assert-Equal 2 $r.exit '只給迭代 1 那份、沒給 -AllFeatures 時，照舊要它含這次的情境'
+            Assert-Equal '已出貨的訂單改走退貨' @($r.json.results[0].missing_scenarios)[0]
+        } finally { Remove-Item $GcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}

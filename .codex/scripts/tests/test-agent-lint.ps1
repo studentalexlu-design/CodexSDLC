@@ -610,6 +610,85 @@ Describe-Suite 'agent-lint / 檢查 8：規範檔要有讀者' {
             Assert-Equal 0 $r.exit "沒有規範的團隊被這道檢查擋住了；stderr: $($r.stderr)"
         } finally { Remove-Item $Scratch -Recurse -Force -ErrorAction SilentlyContinue }
     }
+
+    # 5.3.0：其他檔名的頂層 .md 每次讀 —— implementer 自查、reviewer 核對都用 guideline-must.ps1，它列出每一份。
+    # 兩邊都提到那支腳本時每一份都有讀者；任何一邊拿掉了，就退回「要有 agent 提到檔名」（不然又回到靜默不讀）。
+    It-Should 'implementer 與 reviewer 都用 guideline-must.ps1 → 其他檔名的規範檔有讀者；拿掉一邊就紅' {
+        New-CleanScratch | Out-Null
+        New-ScratchOrchestrator @'
+## 委派
+
+| 要什麼 | 給誰 | mode |
+|---|---|---|
+| 查現況 | `sa-analyst` | `analyze` |
+| 實作 | `implementer` | `build` |
+| 審核 | `reviewer` | `code` |
+
+規範放在 `guidelines/`，你不讀它。
+'@ | Out-Null
+        New-ScratchAgent 'sa-analyst' '排做法前讀 `guidelines/` 的 MUST。' | Out-Null
+        New-ScratchAgent 'implementer' '動手前讀 `guidelines/`；回報前跑 guideline-must.ps1 逐條自查。' | Out-Null
+        New-ScratchAgent 'reviewer' '讀 `guidelines/`，照 guideline-must.ps1 的編號寫規範核對。' | Out-Null
+        New-ScratchGuideline 'security.md'
+        try {
+            $r = Invoke-Lint
+            Assert-Equal 0 $r.exit "兩邊都用 guideline-must.ps1，security.md 卻被當成沒有讀者；stderr: $($r.stderr)"
+            New-ScratchAgent 'reviewer' '讀 `guidelines/`，寫規範核對。' | Out-Null
+            $r = Invoke-Lint
+            Assert-Equal 2 $r.exit 'reviewer 不再用 guideline-must.ps1，沒人提到的 security.md 卻通過了'
+            Assert-Match 'guideline-has-no-reader' $r.stderr
+            Assert-Match 'security\.md' $r.stderr
+        } finally { Remove-Item $Scratch -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should 'agent 不會讀的檔（docx／pdf、子目錄裡的 .md）→ 紅；圖片與 components/*.md 不報' {
+        New-CleanScratch | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $ScratchGuidelines 'img') -Force | Out-Null
+        Set-Content (Join-Path $ScratchGuidelines 'img/layers.png') -Value 'x' -NoNewline
+        try {
+            $r = Invoke-Lint
+            Assert-Equal 0 $r.exit "圖片被當成沒人讀的規範；stderr: $($r.stderr)"
+            Set-Content (Join-Path $ScratchGuidelines 'company-standard.docx') -Value 'x' -NoNewline
+            New-Item -ItemType Directory -Path (Join-Path $ScratchGuidelines 'java') -Force | Out-Null
+            Set-Content (Join-Path $ScratchGuidelines 'java/naming.md') -Value '## MUST' -NoNewline
+            $r = Invoke-Lint
+            Assert-Equal 2 $r.exit '公司規範的 docx 與子目錄裡的 .md 沒有人讀，卻通過了'
+            Assert-Match 'guideline-not-read' $r.stderr
+            Assert-Match 'company-standard\.docx' $r.stderr
+            Assert-Match 'java/naming\.md' $r.stderr
+        } finally { Remove-Item $Scratch -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '寫在「這裡不管的事」底下的規範、標【強制】卻不在 MUST 底下 → 紅；範例檔原本的說明不報' {
+        New-CleanScratch | Out-Null
+        New-ScratchOrchestrator @'
+## 委派
+
+| 要什麼 | 給誰 | mode |
+|---|---|---|
+| 查現況 | `sa-analyst` | `analyze` |
+
+規範放在 `guidelines/`，你不讀它。
+'@ | Out-Null
+        New-ScratchAgent 'sa-analyst' '排做法前先讀 `guidelines/coding.md`。' | Out-Null
+        New-Item -ItemType Directory -Path $ScratchGuidelines -Force | Out-Null
+        $file = Join-Path $ScratchGuidelines 'coding.md'
+        # 5.3.0 以前範例檔的排法：「這裡不管的事」在最後，它的續行會提到「上面 MUST 的第三條」—— 那不是規範
+        $stock = "# 程式碼規範`n`n## MUST`n`n- 例外不得吞掉。`n`n## SHOULD`n`n- 一個函式做一件事。`n`n## 這裡不管的事`n`n- **縮排、括號、命名大小寫** —— formatter／linter 的事。`n- **覆蓋率數字門檻。** 覆蓋率不是 oracle。`n  要看的是上面 MUST 的第三條。`n"
+        try {
+            [IO.File]::WriteAllText($file, $stock, [Text.UTF8Encoding]::new($false))
+            $r = Invoke-Lint
+            Assert-Equal 0 $r.exit "範例檔原本的說明被當成寫錯地方的規範；stderr: $($r.stderr)"
+            [IO.File]::WriteAllText($file, $stock + "- 所有對外 API 必須記錄稽核日誌。`n", [Text.UTF8Encoding]::new($false))
+            $r = Invoke-Lint
+            Assert-Equal 2 $r.exit '接在檔尾、落進「這裡不管的事」的規範沒被報出來'
+            Assert-Match 'guideline-rule-in-excluded-section' $r.stderr
+            [IO.File]::WriteAllText($file, ($stock -replace '- 一個函式做一件事。', '- 【強制】類別名稱用 PascalCase。'), [Text.UTF8Encoding]::new($false))
+            $r = Invoke-Lint
+            Assert-Equal 2 $r.exit '標了【強制】卻放在 SHOULD 底下的沒被報出來'
+            Assert-Match 'guideline-must-tag-outside-must' $r.stderr
+        } finally { Remove-Item $Scratch -Recurse -Force -ErrorAction SilentlyContinue }
+    }
 }
 
 Describe-Suite 'agent-lint / 檢查 9：調校區塊與設定檔一致' {

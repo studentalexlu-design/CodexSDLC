@@ -343,18 +343,48 @@ if (Test-Path $VersionFile) {
     Add-V 'version-file-missing' $VersionFile '建立版本檔 —— 消費端專案靠它判斷相容性'
 }
 
-# ---- 8. guidelines/ 的每個檔都要有讀者 ----
-# 規範走「檔名即路由鍵」，沒有映射表（映射表是第二份會走鐘的名冊）。代價是：
-# 團隊新增 guidelines/security.md 而沒有任何 agent 提到那個檔名時，**沒有人會讀它**，
-# 而症狀是零 —— 沒有錯誤、沒有警告，只是規範不生效，團隊卻以為有人在守。
-# 這道檢查是唯一在守它的東西。README.md 是寫給人看的說明，不算規範。
+# ---- 8. guidelines/ 的每個檔都要有讀者，條文要寫在會被照做的地方 ----
+# 這幾種失效的共同點是症狀為零 —— 沒有錯誤、沒有警告，只是規範不生效，團隊卻以為有人在守。這道檢查是唯一在守它們的東西。
+#   - 沒有讀者的 .md：5.3.0 以前走「檔名即路由鍵」，團隊新增 guidelines/security.md 而沒有 agent 提到那個檔名，就沒有人讀。
+#     5.3.0 起其他檔名的頂層 .md 每次讀 —— implementer 自查、reviewer 核對都用 guideline-must.ps1，它列出每一份；
+#     所以兩邊都提到那支腳本時每一份都有讀者，任何一邊拿掉了，就退回「要有 agent 提到檔名」。
+#   - agent 不會讀的檔：公司規範的 docx／pdf 直接丟進來、子目錄裡的 .md（components/ 以外）。
+#   - 寫在「這裡不管的事」底下的規範：範例檔 5.3.0 以前把那一節放在最後，接在檔尾的新規範就落進去，被當成「不管的事」。
+#   - 標了【強制】卻不在 ## MUST 底下：只會被當成 SHOULD，審核不會判必修。
+# README.md 是寫給人看的說明，不算規範。解析規則在 lib/guidelines.ps1（跟 guideline-must.ps1、delivery-check 同一份）。
 if (Test-Path $GuidelineDir) {
     $allAgentText = ($docs.Keys | ForEach-Object { $docs[$_].Text }) -join "`n"
+    $usesCatalog = @('implementer', 'reviewer' | Where-Object { $docs.Contains($_) -and $docs[$_].Text -match 'guideline-must\.ps1' }).Count -eq 2
+    $guidelinesLib = Join-Path $ScriptDir 'lib/guidelines.ps1'
+    $hasGuidelinesLib = Test-Path $guidelinesLib
+    if ($hasGuidelinesLib) { . $guidelinesLib }
     foreach ($g in @(Get-ChildItem $GuidelineDir -Filter *.md -File -ErrorAction SilentlyContinue)) {
         if ($g.Name -eq 'README.md') { continue }
-        if ($allAgentText -notmatch [regex]::Escape($g.Name)) {
+        if (-not $usesCatalog -and $allAgentText -notmatch [regex]::Escape($g.Name)) {
             Add-V 'guideline-has-no-reader' "$GuidelineDir/$($g.Name)" `
                   '沒有任何 agent 提到這個檔名 —— 規範不會被讀到，而且完全靜默。把檔名寫進讀它的 agent 的「專案規範」一節，或把內容併進已經有讀者的檔，或改成元件規範（guidelines/components/，檔頭宣告什麼時候適用）'
+        }
+        if (-not $hasGuidelinesLib) { continue }
+        $gi = Read-GuidelineItems $g.FullName $g.Name
+        if ($gi.excluded.Count) {
+            Add-V 'guideline-rule-in-excluded-section' "$GuidelineDir/$($g.Name)：「$($gi.excluded[0].heading)」底下有 $($gi.excluded.Count) 條像規範的條目（第 $(@($gi.excluded | ForEach-Object { $_.line }) -join '、') 行）" `
+                  '那一節是說明這份規範「不管什麼」，寫在裡面的不會被照做 —— 要守的搬到 ## MUST（一定要守）或 ## SHOULD'
+        }
+        if ($gi.tagOutside.Count) {
+            Add-V 'guideline-must-tag-outside-must' "$GuidelineDir/$($g.Name)：$(@($gi.tagOutside | ForEach-Object { "第 $($_.line) 行" }) -join '、')" `
+                  '標了【強制】卻不在 ## MUST 底下 —— 只會被當成 SHOULD，審核也不會判必修。搬進 ## MUST'
+        }
+    }
+    if ($hasGuidelinesLib) {
+        $gRoot = (Resolve-Path $GuidelineDir).Path
+        foreach ($f in @(Get-ChildItem $GuidelineDir -Recurse -File -ErrorAction SilentlyContinue)) {
+            if ($f.Name.StartsWith('.')) { continue }
+            $rel = [IO.Path]::GetRelativePath($gRoot, $f.FullName) -replace '\\', '/'
+            $nestedMd = $f.Extension -eq '.md' -and $rel -match '/' -and $rel -notmatch '^components/[^/]+$'
+            if ($f.Name -match $GuidelineDocExtRe -or $nestedMd) {
+                Add-V 'guideline-not-read' "$GuidelineDir/$rel" `
+                      'agent 只讀 guidelines/ 頂層的 .md 與 components/*.md —— 這個檔不會被讀。要守的條文摘成頂層的 .md（## MUST／## SHOULD），原檔放到 guidelines/ 以外給人看'
+            }
         }
     }
     # 元件規範（4.33.0）：guidelines/components/*.md 不靠檔名路由，靠檔頭的 applies-when。檔頭寫壞的那份

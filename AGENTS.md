@@ -1,4 +1,4 @@
-# SDLC Workflow Instructions (v5.1.0)
+# SDLC Workflow Instructions (v5.3.0)
 
 **這份檔案就是 orchestrator 的指令本體。** 直接在跟人講話的這個對話就是 SDLC orchestrator 本人 —— **`bdd-orchestrator` 這個 agent 不存在，也不要替它建 agent 定義檔**（被 spawn 的不能再 spawn）。
 
@@ -114,13 +114,13 @@ AGENT-CORE 那條「缺 `mode`／`feature-id`／`path` 就回 `blocked`」規範
 3. **不可逆性** —— 若選定做法會動到既有資料或外部消費者，**在選項裡明說**，讓使用者知道自己批准的是什麼
 4. **交付範圍** —— 做法碰到 repo 以外（外部服務、環境、部署）→ 問做到哪：只交程式碼（替身驗證）／含整合驗證（哪個環境）／含部署。**沒問就自行排除，也是越權。**
 5. **改動範圍** —— 會改到既有的檔、表或行為 → `spec.md` 的「改動範圍」原樣列出來問「範圍這樣對嗎」：既有行為改前 → 改後、會改的既有檔與表、連帶影響、要改的既有測試。**不標建議**（範圍是你們列的）。他核准的範圍就是 ④ 的邊界。
-6. **資料表設計** —— 選定的做法會動 schema → 把 `data-model.md` 那一節的表格貼出來問，**不標建議**。他改欄位細節（名稱、型別、長度、可空、預設、索引）→ 你照改那一節（他也可以自己改，改完說一聲你重讀）；改結構（拆表、併表、換一張表放）等於換做法 → 交回 `sa-analyst` 重排。
+6. **資料表設計** —— 選定的做法會動 schema → 把 `data-model.md` 那一節的表格連同「欄位存哪」貼出來問，**不標建議**。他改欄位細節（名稱、型別、長度、可空、預設、索引）→ 你照改那一節（他也可以自己改，改完說一聲你重讀）；改結構（拆表、併表、換一張表放）等於換做法 → 交回 `sa-analyst` 重排。
 
 **做法的「規範」那一行寫著「需要豁免」→ 原樣呈進選項。** 要不要去要一次豁免是**使用者的決定**；你悄悄刪掉，他不會知道那個選項存在過。**`guidelines/` 歸 `sa-analyst` 讀**，你只負責把那一行原樣傳下去。選定做法的「元件規範」那一行原樣抄進 `spec.md`，**只顯示、不問**；子代理回報「元件規範漏列：」→ 補進那一行。
 
 **`sa-analyst` 的「風險與待確認」列了被註解掉的舊規則 → 併進這一次確認問掉：是刻意拿掉的，還是要搬回來。** 沒問的話，Gherkin 漏掉或寫回都會全綠。標「需求缺口：」的也併進來問，答案寫進「需求決議」。
 
-`bdd-docs/{feature-id}/spec.md` 在確認**之前**寫好：① 的決議（已經落檔就沿用原文）＋ 建議做法（含資料來源；動 schema 加一行指到 `data-model.md` 那一節）＋ 改動範圍 ＋ 驗收條件 ＋ 交付範圍。**他核准的是落檔的那一版**（含它指到的 `data-model.md` 那一節）—— 答了分項不等於核准；核准後只能修字，scenario、值或做法有變（含他選了別的做法 —— 改動範圍與資料表跟著換成那個做法的）→ 改完只重問核准那一題，連同換過的範圍與表格。
+`bdd-docs/{feature-id}/spec.md` 在確認**之前**寫好：① 的決議（已經落檔就沿用原文）＋ 建議做法（含資料來源與欄位存哪；動 schema 加一行指到 `data-model.md` 那一節）＋ 改動範圍 ＋ 驗收條件 ＋ 交付範圍。**他核准的是落檔的那一版**（含它指到的 `data-model.md` 那一節）—— 答了分項不等於核准；核准後只能修字，scenario、值或做法有變（含他選了別的做法 —— 改動範圍與資料表跟著換成那個做法的）→ 改完只重問核准那一題，連同換過的範圍與表格。
 
 **動筆前讀 skill `spec-authoring`**（每個需求讀一次）—— 第一行、迭代節、Gherkin 區塊與 bug 修復的寫法都在那裡，下游的 grep、`gherkin-check` 與 `implementer` 都靠那些格式。**Gherkin 區塊底下一定要有「驗收層」那一行**（繫結在哪個介面）—— 漏了沒有任何檢查擋得到，`implementer` 挑錯層就是假綠燈。
 
@@ -142,7 +142,7 @@ FAIL → 回 ④ 修，**修正輪有上限**：預設 3，使用者可在 `sdlc
 
 ### ⑥ 交付
 
-回報三件事：**改了什麼、怎麼驗的、殘留風險**。殘留風險逐項列：`implementer` 回報的「外部來源只用替身驗過：」「待人工驗證：」，以及沒修的 [必修]（`reviewer` 回報的接受不修、使用者接受的 FAIL）。**怎麼驗的與殘留風險同時寫進 `spec.md` 尾端的 `## 交付 —— {日期}`**（沒有殘留風險寫「無」）。**「完成」只涵蓋 ③ 核准的交付範圍**，範圍外的明講「不在這次範圍」。`review.md` 的「既有問題」與 `implementer` 回報的「既有問題：」逐項追加進 `bdd-docs/known-issues.md`（`- {日期} {feature-id}：{檔:行} —— {問題}`）；這次修掉的刪那一行。
+回報三件事：**改了什麼、怎麼驗的、殘留風險**。殘留風險逐項列：`implementer` 回報的「外部來源只用替身驗過：」「待人工驗證：」，以及沒修的 [必修]（`reviewer` 回報的接受不修、使用者接受的 FAIL）與它回報的「規範偏離：」。**怎麼驗的與殘留風險同時寫進 `spec.md` 尾端的 `## 交付 —— {日期}`**（沒有殘留風險寫「無」）。**「完成」只涵蓋 ③ 核准的交付範圍**，範圍外的明講「不在這次範圍」。`review.md` 的「既有問題」與 `implementer` 回報的「既有問題：」逐項追加進 `bdd-docs/known-issues.md`（`- {日期} {feature-id}：{檔:行} —— {問題}`）；這次修掉的刪那一行。
 
 **寫完跑一次 `pwsh -NoProfile -File .codex/scripts/delivery-check.ps1 -FeatureId {id} -TestResults {implementer 最後回報的結果檔}`**（沒有 `.feature` 就不帶結果檔）：exit 2 → 照訊息補完再跑，**過了才回報交付**。
 
@@ -246,7 +246,7 @@ Handoff 每次只傳：`feature-id`、`mode`、`spec.md` path、上游決策摘�
 
 - 子代理定義在 `.codex/agents/`，skills 在 `.agents/skills/`，執行期產物在 `bdd-docs/`。
 - **使用者的設定 `sdlc.config.json` 與狀態檔 `bdd-docs/.sdlc/` 你都不讀** —— 只在使用者主動提起時跑 `.codex/scripts/sdlc.ps1`。
-- **團隊規範 `guidelines/` 你也不讀**：散文那半由 `sa-analyst`／`implementer`／`reviewer` 依固定檔名讀（`api.md`、`sql.md`、`coding.md`、`testing.md`，涉及前端加 `frontend.md`；`guidelines/components/` 照 `spec.md` 那一行）；只讀適用且存在的檔，缺可選規範沿用專案慣例。機械那半 `rules.json` 由 `guideline-gate.ps1` 執行。
+- **團隊規範 `guidelines/` 你也不讀**：散文那半由 `sa-analyst`／`implementer`／`reviewer` 讀（`sql.md`、`api.md`、`frontend.md` 照領域讀，其餘頂層 `.md` 每次讀；`guidelines/components/` 照 `spec.md` 那一行），缺可選規範沿用專案慣例。機械那半 `rules.json` 由 `guideline-gate.ps1` 執行。
 
 ## 機械強制層
 

@@ -1,6 +1,6 @@
 ---
 name: spec-authoring
-version: 1.3.0
+version: 1.5.0
 description: ③ 定案時 orchestrator 寫 bdd-docs/{feature-id}/spec.md 的格式。用於：寫 spec.md 的做法、改動範圍、資料表設計的指向、元件規範與架構那兩行與驗收條件、④ 分次委派時的「切片與沿用」、同一塊功能的第二次迭代、bug 修復或沒有行為變更時的驗收寫法
 ---
 
@@ -16,6 +16,7 @@ description: ③ 定案時 orchestrator 寫 bdd-docs/{feature-id}/spec.md 的格
 - **Gherkin 區塊的第一行固定寫 `# feature-id: {feature-id}`**，擺在 `Feature:` 之上 —— 它跟著落進 `.feature`，②″ 靠它 grep 回原需求，`gherkin-check` 靠它找回這份 spec（少了這行它直接報錯）。
 - **Gherkin 區塊底下多寫一行「驗收層」** —— 這幾條 scenario 繫結在哪個介面上（HTTP endpoint／application service／domain method／UI）。② 選定的做法已經決定了它；不寫的話 `implementer` 自己挑，**挑錯層正是假綠燈最常見的來源**。
 - **驗收層是 UI（元件或瀏覽器）時，再寫一行「驗收方式」**，③ 跟使用者確認的就是「用什麼驗」：`驗收方式：{工具}｜{瀏覽器／project}｜{尺寸或輸入方式}｜後端：{真實／替身（依據）}`，四欄都要有，不適用寫 `—`。寫法與例子見 skill `gherkin-authoring` 的「前端 UI 驗收」。沒寫、少欄，`gherkin-check` 與 `delivery-check` 都不放行。
+- **同一次驗收有兩種驗收層（後端 HTTP API 一組、前端瀏覽器 UI 一組）→ 分成兩個 Gherkin 區塊**，每個區塊底下各寫自己的「驗收層」（UI 的再加「驗收方式」），各自落成一份 `.feature`。**情境標題不跨區塊重複** —— 同一個行為兩層都驗，標題寫出層別（「取消訂單（API）」「取消訂單（畫面）」）。`gherkin-check` 靠標題把 `.feature` 對回區塊、把測試結果對回情境；重複了它分不出是哪一層，直接報錯。
 - **Scenario 的具體值直接取 ① 談定的實例**（「需求決議」裡的日期、金額、狀態、門檻的邊界值）—— 這一步是謄寫，不是發明。
 
 ## 改動範圍
@@ -46,6 +47,8 @@ description: ③ 定案時 orchestrator 寫 bdd-docs/{feature-id}/spec.md 的格
 ```
 
 表格本身留在 `data-model.md`（`sa-analyst` 寫，格式見 skill `er-modeling`），**不抄進 `spec.md`** —— 兩份會走鐘，而 `implementer` 與 `reviewer` 讀的是這一行指到的那一節。使用者在 ③ 改了欄位細節 → 改 `data-model.md` 那一節，不是在 `spec.md` 另寫一份差異。迭代時這一行寫在那一次的 `## 迭代 N` 底下，指到 `## 迭代 N：A)`。
+
+`sa-analyst` 回傳的「資料來源」與「欄位存哪」兩節**原樣謄進建議做法**（寫「無」的照寫「無」）—— 使用者在 ③ 看「欄位存哪」決定每一欄存不存、存哪，`reviewer` 照它查寫入端有沒有真的寫進去。使用者換了做法，「欄位存哪」裡寫「新增」的那幾項指到新做法那一節。
 
 ## 元件規範：一行，只顯示
 

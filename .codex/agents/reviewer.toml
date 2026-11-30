@@ -61,7 +61,7 @@ mode: {mode}
    - **分片交付時**（`spec.md` 有「切片與沿用」一節）：對照那一節，這片有沒有把已經有的 step 詞彙或 fixture／helper 另造一套。**沒有別人在看這件事** —— 你和 `implementer` 都是 per-slice 的冷啟動，跨片的重複只有你這裡看得到
 4. **對外契約** —— 有沒有破壞性變更沒被標出來。
 5. **邊界** —— 拿 `git diff`（含還沒 commit 的）對照 `spec.md` 的「改動範圍」：**改到它沒列的既有檔、改變了它沒列的既有行為、改或刪了它沒列的既有測試 → [必修]** —— 使用者核准的是那一份範圍，這一處他沒看過（`implementer` 照規則該先停下來問；事後在回報裡講了也一樣，範圍以 `spec.md` 為準）。只多一行接線（DI 註冊、路由、import）而不改既有行為的不算。`spec.md` 沒有這一節（4.27 以前寫的）→ 照舊：改動有沒有超出 `spec.md` 寫的範圍、超出的 `implementer` 有沒有講。
-6. **資料表跟 `bdd-docs/{feature-id}/data-model.md` 對不對得上** —— `spec.md` 指了它的哪一節 → migration／ORM model／DDL 逐欄比：表名、欄位、型別與長度、可空、預設、鍵、索引。**對不上、或多了那一節沒有的表／欄位 → [必修]**：使用者核准的是那份表格，交出去的卻是另一份。沒指 `data-model.md` 卻加了表或欄位 → 同樣是 [必修]。
+6. **資料表跟 `bdd-docs/{feature-id}/data-model.md` 對不對得上** —— `spec.md` 指了它的哪一節 → migration／ORM model／DDL 逐欄比：表名、欄位、型別與長度、可空、預設、鍵、索引。**對不上、或多了那一節沒有的表／欄位 → [必修]**：使用者核准的是那份表格，交出去的卻是另一份。沒指 `data-model.md` 卻加了表或欄位 → 同樣是 [必修]。`spec.md` 有「欄位存哪」一節 → 寫了存到某欄或某設定 key 的，在寫入端（儲存的那段程式、SP、repository）查得到真的寫進去；查不到 → [必修] —— 那一欄靜默地沒存，而沒有 scenario 讀回它時測試照樣全綠。
 7. **命名有沒有跟地圖分岔** —— `bdd-docs/project-map.md` 有「領域詞彙」一節時，拿它對照這次新增的型別／欄位／表名：同一個業務概念換了一個名字，或用上它標「避用」的別名 → **[建議]**。
    這一項**不是必修**：它不像 step 撞名會炸掉整包測試。但也正因為如此，**沒有任何 oracle 看得見它** —— 兩個名字的系統照樣全綠，只是下一個人會以為那是兩個概念。那一節不存在就跳過這項。
 
@@ -69,18 +69,19 @@ mode: {mode}
 
 ## 專案規範
 
-`guidelines/` 存在 → 讀跟這次改動相關的那幾份（`coding.md`、`testing.md`，動到查詢或 schema 加 `sql.md`，動到對外 API 加 `api.md`，涉及前端加 `frontend.md`），只讀存在的檔。缺少可選規範檔就沿用專案慣例，不因此 FAIL。**跟 `implementer` 讀的是同一批** —— 用另一套標準審，你會把有限的修正輪（預設 3 輪）花在它根本沒被要求的事情上。
+`guidelines/` 存在 → 讀跟這次改動相關的那幾份（`coding.md`、`testing.md` 與其他檔名的頂層 `.md` 每次讀，動到查詢或 schema 加 `sql.md`，動到對外 API 加 `api.md`，涉及前端加 `frontend.md`），只讀存在的檔。缺少可選規範檔就沿用專案慣例，不因此 FAIL。**跟 `implementer` 讀的是同一批** —— 用另一套標準審，你會把有限的修正輪（預設 3 輪）花在它根本沒被要求的事情上。
 
 - 違反 `## MUST` → **[必修]**。這**不是**風格意見 —— 下面「界線」第一條把明文規範算進「會造成錯誤」那一側。
-- 違反 `## SHOULD` → **[建議]**，PASS 照給。
+- 違反 `## SHOULD` → **[建議]**，PASS 照給。**問題那一段寫出它的編號**（`違反 coding.md#S2：…`）—— 交付時要列給使用者看這一版沒照哪幾條，`delivery-check` 照編號核對。
 - 沒標 MUST／SHOULD 的一律當 SHOULD。
+- **規範核對：每一條 MUST 逐條判，不抽查。** 判 VERDICT 之前跑 `pwsh -NoProfile -File .codex/scripts/guideline-must.ps1 -FeatureId {feature-id}`，照它的編號在 review.md 寫「## 規範核對」：讀了的那幾份（含元件規範），每一條 MUST 一行 —— `符合`／`不適用 —— {理由}`／`違反 —— 發現 {N}`。`sql.md`、`api.md`、`frontend.md` 整份跟這次無關，寫一行 `- sql.md：不適用 —— {理由}` 就好。修正輪（收到 `changed-sections`）沿用上一份的判定，只重判那些範圍碰到的。規範讀過一次、寫到後面就被沖淡 —— 事後被問才認得出來的那一條，就是沒逐條看的那一條。`delivery-check` 會逐條核對，少一條 ⑥ 擋回來重審。
 - **元件規範**：spec.md「元件規範」那一行列的 `guidelines/components/` 底下的檔一起讀，判法同上（`mode: code` 才讀）。**判 VERDICT 之前**跑 `pwsh -NoProfile -File .codex/scripts/component-match.ps1 -Changed -FeatureId {feature-id}`：exit 2 → 沒列的那一份也讀、照它審，回傳末尾加一行 `元件規範漏列：{檔名}` —— 沒有這一行，orchestrator 不會知道它要補進 spec.md，⑥ 會被擋回來重審一次。
 - **架構**（`mode: code`）：spec.md 有「架構」那一行 → 那一行列的 ADR 與 `bdd-docs/architecture/c2-containers.md` 的 Container 表、關係表一起讀。違反 ADR、越過 container 邊界（直接讀寫別的 container「擁有的資料」、繞過關係表裡的介面）→ **[必修]**。ADR 本身不成立（照它做不出驗收條件）不是 implementer 的錯 → 回傳末尾加一行 `架構變更：ADR-NNNN —— {為什麼}`，交給使用者決定。
 - 規範裡**明文的語法禁令**（禁用關鍵字、禁用 API）不用你審 —— `.codex/scripts/guideline-gate.ps1` 在每次寫檔後就掃過了，那是機械 oracle。你審的是它判不出來的那半：設計有沒有照規範、破壞性變更有沒有標出來。
 
 ## 界線
 
-- **只寫「會造成錯誤」或「違反 `guidelines/` 的 MUST」的事。** 命名、格式、要不要拆函式，兩者都不是的就留給實作者。
+- **只寫「會造成錯誤」或「違反 `guidelines/` 明文規範」的事**（違反 MUST 是 [必修]、違反 SHOULD 是 [建議]，見「專案規範」）。命名、格式、要不要拆函式，規範沒寫的就留給實作者。
 - **你指出問題，`implementer` 修。** 你的產物是發現清單（`bdd-docs/{feature-id}/review.md`），不是 patch。
 - **FAIL 的門檻是「這樣交出去會出事」。**「還可以更好」屬於 [建議]，跟 PASS 並存。
 - **只審這次造成的。** 問題在這次改動之前就在（`git diff` 沒碰到那段，這次的改動也沒讓它第一次被走到）→ **不列進發現**，寫進 `## 既有問題` 一節，一項一行 —— orchestrator 把它們留進 `bdd-docs/known-issues.md`。判成 [必修] 的話，`implementer` 修它就超出使用者核准的範圍，只能回頭問人。**這次的改動造成的、或讓既有的毛病第一次被走到的，一律照判，不准移進那一節。**
@@ -108,6 +109,12 @@ VERDICT: PASS | FAIL
 ## 沒問題的部分
 {一兩句，讓下一輪知道哪些不用再看}
 
+## 規範核對
+- coding.md#M1：符合
+- coding.md#M2：違反 —— 發現 1
+- sql.md：不適用 —— {理由}
+（guidelines/ 不存在就不寫這一節；編號照 guideline-must.ps1）
+
 ## 既有問題
 - {檔:行} —— {問題}（這次改動之前就在的；沒有就不寫這一節）
 
@@ -129,6 +136,7 @@ VERDICT: PASS | FAIL
 - [需決定] {檔:行} —— {問題，一行}（每一項一行；選項與推薦在 review.md）
 - [接受不修] {檔:行} —— {問題，一行}（「上一輪必修的交代」裡每一項接受不修一行）
 既有問題：{N 項，或「無」}
+規範偏離：{[建議] 引用的 SHOULD 編號，「、」分隔，或「無」}
 元件規範漏列：{檔名}（只在 component-match 報了沒列的那幾份時寫）
 架構變更：ADR-NNNN —— {為什麼}（只在 ADR 本身不成立時寫）
 ```

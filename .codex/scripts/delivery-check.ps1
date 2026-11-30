@@ -6,7 +6,8 @@
 # 漏掉的那一項不會讓任何測試變紅，只會讓下一次迭代或修 bug 的人以為那裡驗過了。而它要的資料大多已經在磁碟上：
 #   1. 審核：bdd-docs/{id}/review.md 存在，VERDICT 是 PASS；是 FAIL（使用者在修正輪上限接受了這一版）時，
 #      每一項還開著的 [必修]／[需決定] 都要寫進交付。審核列的「既有問題」要留進 bdd-docs/known-issues.md（4.32.0）。
-#   2. 驗收條件：repo 裡首行 `# feature-id: {id}` 的 .feature 交給 gherkin-check 跑一次（帶 -TestResults）。
+#   2. 驗收條件：repo 裡首行 `# feature-id: {id}` 的 .feature 交給 gherkin-check 跑一次（帶 -TestResults 與 -AllFeatures：
+#      spec 有好幾個區塊、前後端各落一份 .feature 時，每個區塊都要有一份涵蓋 —— 少落一層的那一份逐份比是比不出來的）。
 #      最後一輪修正之後沒重跑測試的話，結果檔會比改過的檔舊 —— 這裡擋得到，implementer 回報當時的綠燈擋不到。
 #   3. 交付一節：spec.md 有 `## 交付 —— {日期}`、裡面有「殘留風險」那一行，而且提到下面每一項：
 #        - .feature 裡標 @manual 的 scenario（待人工驗證）
@@ -20,6 +21,9 @@
 #   6. 架構（5.0.0）：有 bdd-docs/architecture/c2-containers.md 時，spec.md 的「架構」那一行要在、container 與 ADR 指得到、
 #      沒列被取代的 ADR、適用的 ADR 都列了、沒寫著「違反」；這次改過的檔照「程式位置」落到的 container 都要列，
 #      列到的 container「程式位置」不能還是「—」；架構檔本身的結構也要過（architecture-check）。
+#   7. 規範核對（5.3.0）：有 guidelines/ 時，review.md 的「## 規範核對」要逐條判過每一條適用的 MUST（編號照 guideline-must.ps1；
+#      sql／api／frontend 整份不適用可以寫一行）；[建議] 引用的 SHOULD 編號（#S）要寫進交付 —— 第 3 項一起核對。
+#      規範只在動手前讀一次、寫到後面就被沖淡，事後被問又認得出那一條：缺的是逐條對照。判得對不對是 reviewer 的事，有沒有每條都判，這裡查。
 # 「外部來源只用替身驗過」只在 implementer 的回傳裡、不在磁碟上 —— 這支看不到，通過時提醒一句。
 #
 # 唯讀：不寫任何檔。DLP：只回 scenario 標題、檔:行與審核的問題摘要（都已經在 bdd-docs/ 或 QA 的 .feature 裡）。
@@ -48,6 +52,9 @@ function Read-StdinUtf8 {
 
 . (Join-Path $PSScriptRoot 'lib/workspace-repos.ps1')
 . (Join-Path $PSScriptRoot 'lib/source-files.ps1')
+. (Join-Path $PSScriptRoot 'lib/guidelines.ps1')
+. (Join-Path $PSScriptRoot 'lib/components.ps1')
+$GuidelineRoot = 'guidelines'
 
 $MaxItems = 5   # 每一項問題最多列幾筆，其餘只給數量（收據要有界；全文在各自的檔或 gherkin-check 裡）
 
@@ -141,6 +148,8 @@ $featureDir = Split-Path $specRel -Parent
 # ---- 1. 審核 ----
 $verdict = $null
 $openMust = @()
+$reviewText = $null
+$deviations = @()   # [建議] 引用的 SHOULD 編號（第 7 項）：這一版沒照做的 SHOULD，要寫進交付
 $reviewRel = "$featureDir/review.md" -replace '\\', '/'
 if (-not (Test-Path -LiteralPath $reviewRel -PathType Leaf)) {
     Add-Problem 'no-review' "沒有 $reviewRel —— ⑤ 沒跑過" '委派 reviewer（mode: code）審過再交付'
@@ -153,6 +162,7 @@ if (-not (Test-Path -LiteralPath $reviewRel -PathType Leaf)) {
         $verdict = $vm.Groups[1].Value
         if ($verdict -eq 'FAIL') { $openMust = @(Get-MustItems $reviewText) }
     }
+    $deviations = @(Get-GuidelineDeviations $reviewText)
 }
 # 接受不修：每一輪快照加上最新的 review.md（「上一輪必修的交代」只涵蓋上一輪，早幾輪接受的只留在快照裡）。
 $accepted = @()
@@ -198,7 +208,8 @@ if (-not $features.Count) {
         Add-Problem 'test-results-missing' '給的結果檔不存在' '確認 path；不在了就請 implementer 重跑全套測試' $missingResults
     }
     $useResults = if ($TestResults.Count -and -not $missingResults.Count) { $TestResults } else { @() }
-    $gcOut = & (Join-Path $PSScriptRoot 'gherkin-check.ps1') -Feature $features -TestResults $useResults -DocsRoot $DocsRoot -Json
+    # -AllFeatures：這就是這個 feature-id 的全部 .feature —— spec 有好幾個區塊（前後端各一個）時，少落一層的 .feature 才抓得到
+    $gcOut = & (Join-Path $PSScriptRoot 'gherkin-check.ps1') -Feature $features -TestResults $useResults -DocsRoot $DocsRoot -AllFeatures -Json
     $gc = $null
     try { $gc = ($gcOut | Out-String) | ConvertFrom-Json } catch { }
     if (-not $gc) {
@@ -216,6 +227,7 @@ if (-not $features.Count) {
             prior_scenarios_without_test = '前幾次迭代的 scenario 找不到測試'
             prior_scenarios_not_passed   = '前幾次迭代的 scenario 沒有全部通過'
             stale_results_newer          = '結果檔比這些改過的檔舊'
+            spec_problems                = 'spec 的問題'
             ui_method_problems           = '驗收方式'
             ui_projects_missing          = '沒有在驗收方式宣告的 project 通過'
             ui_method_mismatch           = '不是驗收方式宣告的工具跑的'
@@ -230,11 +242,16 @@ if (-not $features.Count) {
                 }
             }
             if ($r.skipped_tests -gt 0) { $items += "測試結果裡有 $($r.skipped_tests) 個 skipped" }
+            if ($r.stale_reference -and @($r.stale_results_newer | Where-Object { $_ }).Count) { $items += "要重跑的結果檔：$($r.stale_reference)" }
         }
+        foreach ($u in @($gc.uncovered_blocks | Where-Object { $_ })) {
+            $items += "沒有任何 .feature 涵蓋的區塊：第 $($u.block) 個（驗收層：$(if ($u.layer) { $u.layer } else { '沒寫' })）—— $(@($u.scenarios) -join '、')"
+        }
+        $items = @($items | Select-Object -Unique)   # 兩份 .feature 指到同一份要重跑的結果檔時只列一次
         $gherkin.passed = [bool]$gc.passed
         if (-not $gc.passed) {
-            $cmd = "pwsh -NoProfile -File .codex/scripts/gherkin-check.ps1 -Feature $($features -join ',')$(if ($useResults.Count) { " -TestResults $($useResults -join ',')" })"
-            Add-Problem 'gherkin' 'gherkin-check 沒過' "驗收方式沒寫或寫不完整 → 回 ③ 在驗收層底下補「驗收方式」、跟使用者確認；結果檔過期 → 請 implementer 重跑全套測試、給新的結果檔；其餘是實作的問題 → 交回 implementer（mode: fix）。全文：$cmd" $items
+            $cmd = "pwsh -NoProfile -File .codex/scripts/gherkin-check.ps1 -Feature $($features -join ',')$(if ($useResults.Count) { " -TestResults $($useResults -join ',')" }) -AllFeatures"
+            Add-Problem 'gherkin' 'gherkin-check 沒過' "驗收方式沒寫或寫不完整、同一個情境標題出現在兩個 Gherkin 區塊 → 回 ③ 改 spec、跟使用者確認；有區塊沒有任何 .feature 涵蓋 → 請 implementer 把那個區塊落成 .feature；結果檔過期 → 請 implementer 重跑全套測試（前後端各一套就兩套都跑）、給新的結果檔；其餘是實作的問題 → 交回 implementer（mode: fix）。全文：$cmd" $items
         }
     }
 }
@@ -256,6 +273,8 @@ $required = @()
 foreach ($s in $manual)   { $required += [pscustomobject]@{ kind = 'manual';   text = "待人工驗證：$s"; ok = ([bool]$deliveryNorm -and $deliveryNorm.Contains((NormId $s))) } }
 foreach ($a in $accepted) { $required += [pscustomobject]@{ kind = 'accepted'; text = "接受不修：$($a.location) —— $($a.problem)"; ok = (Test-Mentioned $a.file) } }
 foreach ($o in $openMust) { $required += [pscustomobject]@{ kind = 'open-must'; text = "未修（審核 FAIL）：$($o.location) —— $($o.problem)"; ok = (Test-Mentioned $o.file) } }
+# SHOULD 偏離對編號（寬的那一側：交付任何一處提到那個編號就算）
+foreach ($d in $deviations) { $required += [pscustomobject]@{ kind = 'deviation'; text = "規範偏離：$($d.id) —— $($d.text)"; ok = $deliveryLower.Contains($d.id.ToLowerInvariant()) } }
 $missing = @($required | Where-Object { -not $_.ok })
 
 if (-not $sections.Count) {
@@ -351,6 +370,30 @@ if (Test-Path -LiteralPath "$archDir/c2-containers.md" -PathType Leaf) {
     }
 }
 
+# ---- 7. 規範核對：每一條適用的 MUST，審核都要逐條判過（5.3.0） ----
+# 讀的範圍跟 reviewer 同一份（lib/guidelines.ps1）：coding／testing／其他檔名每一條都要判；sql／api／frontend 可以整份寫「不適用」；
+# 元件規範照 spec.md「元件規範」那一行。編號照位置 —— 審核之後改過規範檔、編號移了，這裡會報缺，重審一次就對得上。
+$guideCheck = [ordered]@{ applicable = $false; must = 0; missing = @() }
+if ((Test-Path -LiteralPath $GuidelineRoot -PathType Container) -and $reviewText) {
+    $catalog = @(Get-GuidelineCatalog $GuidelineRoot @((Get-SpecComponents $specText).names))
+    $guideCheck.must = (@($catalog | ForEach-Object { $_.must }) | Measure-Object).Count
+    if ($guideCheck.must) {
+        $guideCheck.applicable = $true
+        $checks = Read-GuidelineChecks $reviewText
+        $missingChecks = @()
+        foreach ($g in $catalog) {
+            if (-not $g.must.Count) { continue }
+            if ($g.category -eq 'conditional' -and $checks.files.ContainsKey($g.file)) { continue }
+            foreach ($m in $g.must) { if (-not $checks.ids.ContainsKey($m.id)) { $missingChecks += "$($m.id) $($m.text)" } }
+        }
+        $guideCheck.missing = $missingChecks
+        if ($missingChecks.Count) {
+            $why = if ($checks.found) { "review.md 的「規範核對」少了 $($missingChecks.Count) 條 MUST 沒判" } else { 'review.md 沒有「## 規範核對」一節（5.3.0 起逐條判每一條 MUST）' }
+            Add-Problem 'guideline-check-missing' $why "交回 reviewer（mode: code）補：照 pwsh -NoProfile -File .codex/scripts/guideline-must.ps1 -FeatureId $FeatureId 的編號，每一條一行「符合／不適用 —— 理由／違反 —— 發現 N」；sql.md、api.md、frontend.md 整份無關可以寫一行「sql.md：不適用 —— 理由」" $missingChecks
+        }
+    }
+}
+
 $passed = $problems.Count -eq 0
 $reminder ='「外部來源只用替身驗過」只在 implementer 的回傳裡，這支看不到 —— 有的話確認已寫進交付。'
 
@@ -364,6 +407,7 @@ if ($Json) {
         delivery   = [pscustomobject]@{ sections = $sections.Count; required = @($required | ForEach-Object { $_.text }); missing = @($missing | ForEach-Object { $_.text }) }
         knownIssues = [pscustomobject]@{ path = $knownRel; required = @($knownIssues | ForEach-Object { $_.text }); missing = @($knownMissing | ForEach-Object { $_.text }) }
         gates      = [pscustomobject]$gates
+        guidelines = [pscustomobject]$guideCheck
         problems   = @($problems)
         reminder   = $reminder
     } | ConvertTo-Json -Depth 6 -Compress
@@ -374,7 +418,8 @@ if ($Json) {
     $dl = switch ($gates.dlp) { "disabled" { "殘留掃描：已被 .dlp-disabled 關閉" } $null { "殘留掃描：沒有產出" } default { "殘留掃描：通過" } }
     $cp = switch ($gates.components) { "passed" { "、元件規範：列齊了" } "no-git" { "、元件規範：不是 git、判不出改過的檔，沒比對" } "error" { "、元件規範：component-match 沒跑起來，沒比對" } default { "" } }
     $ar = switch ($gates.architecture) { "passed" { "、架構：通過" } "error" { "、架構：architecture-check 沒跑起來，沒核對" } default { "" } }
-    "[delivery-check] OK — $FeatureId：$v、$g、交付一節列了 $($required.Count) 項要列的殘留風險；$dl、$gl$cp$ar。"
+    $gk = if ($guideCheck.applicable) { "、規範核對：$($guideCheck.must) 條 MUST 都判過" } else { "" }
+    "[delivery-check] OK — $FeatureId：$v、$g、交付一節列了 $($required.Count) 項要列的殘留風險；$dl、$gl$cp$ar$gk。"
     "  ! $reminder"
 } else {
     [Console]::Error.WriteLine("[delivery-check] $FeatureId：$($problems.Count) 項沒過，先處理再交付：")

@@ -5,6 +5,11 @@
 # 而它們全部判得出對錯：
 #   1. 逐字：spec.md 的 Gherkin 區塊（有 `## 迭代 N` 時只比那一次）裡每一個步驟，都原字出現在 .feature 對應的 scenario
 #      （或 Background）裡。使用者批准的是那些字，QA 拿到的也該是那些字。
+#      同一次迭代可以有好幾個區塊（後端 HTTP API 一個、前端瀏覽器 UI 一個），各自落成一份 .feature：每份 .feature 只比它
+#      對到的那幾個區塊 —— 靠情境標題對，所以標題不能跨區塊重複（重複了是 spec 的問題，回 ③）。以前把同一次的區塊全部
+#      併起來比：前後端兩份 .feature 都被要求含全部情境，各自報另一層的「缺漏」。
+#      -AllFeatures（delivery-check 用：給的就是這個 feature-id 的全部 .feature）另外要求每個區塊都有一份 .feature 涵蓋 ——
+#      少落一層的 .feature，逐份比是比不出來的。不含這次任何情境的那幾份（前幾次迭代的）這時只驗第 2–5 項。
 #   2. 既有的不動：跟 git HEAD 的版本比，既有 scenario 沒被刪、既有 step 的措辭沒被改 —— 除非這次迭代的區塊明講要改那一條
 #      （同名 scenario）。那個檔是 QA 的工作區，刪掉的 scenario 不會有任何測試變紅。
 #      限制：這套流程不 commit，所以只比得到 HEAD 那一份；HEAD 之後、還沒 commit 的舊改動不在比對範圍內。
@@ -19,6 +24,9 @@
 #      全套照樣是綠的。所以結果檔要是全套測試的，不是只跑這次那幾條的。標了 @manual 的（QA 手動測）不要求有測試，有就要通過。
 #   5. 不過期：結果檔要比這次改過的檔（.feature、工作區底下每個 git repo 裡改過或新增的檔；bdd-docs/ 與建置輸出除外）新。
 #      先跑測試、後改程式的舊結果檔，數字再好看也不是現在這份程式碼的結果。
+#      拿來比時間的是**對到這份 .feature 情境的那幾份**結果檔（以前取全部結果檔裡最舊的：前端的 JUnit 明明最新，也會被後端
+#      較早的 TRX 拖成過期）。改過的檔照樣看整個工作區，這是刻意的，而且不對稱：後端改了，接真實後端的 UI 測試就不算數；
+#      前端改了通常不影響後端，但共用的契約、型別分不出來 —— 寧可多跑一次。前後端都做完後，兩套都重跑。
 #   6. 驗收方式（驗收層是 UI 才要）：③ 跟使用者確認「用什麼驗」，寫成驗收層底下一行
 #        驗收方式：{工具}｜{瀏覽器／project}｜{尺寸或輸入方式}｜後端：{真實／替身（依據）}
 #      沒寫、少欄、瀏覽器層寫了元件測試工具 → 違規（spec 的問題，回 ③）。給了 -TestResults 時再對結果檔：
@@ -26,6 +34,8 @@
 #      就是 project 名稱，2026-11 以 @playwright/test 1.65 實測）；Vitest → 對到的 test case 要出自 Vitest 的 JUnit
 #      （根節點 name 是 vitest tests，vitest 5.1 實測）。其他工具、尺寸與後端那兩欄結果檔看不出來，交給 reviewer 對測試碼；
 #      JUnit 也看不出測試有沒有真的開頁面 —— 同上。
+#      同一次迭代有好幾個區塊時，每個區塊讀自己底下那一行（Get-BlockField）。以前取整段的最後一行，每個區塊都拿到最後一個
+#      區塊的層：後端的 HTTP 測試被要 Chromium 的證據；區塊順序反過來，UI 那一份的檢查整個關掉 —— 假綠燈。
 #
 # spec.md 從 .feature 第一個 `# feature-id: {id}` 找回 bdd-docs/{id}/spec.md（③ 規定 Gherkin 區塊第一行就是它）。
 # 唯讀：不寫任何檔。DLP：只回步驟文字與行號（步驟文字本來就是使用者確認過、要交給 QA 的東西）。
@@ -39,6 +49,7 @@ param(
     [int]$Iteration = 0,                 # 0 = spec.md 最後一次迭代
     [string[]]$TestResults = @(),        # 選用：TRX（dotnet test --logger trx）或 JUnit XML（surefire／gradle）
     [string]$DocsRoot = 'bdd-docs',
+    [switch]$AllFeatures,                # 給的 -Feature 就是這個 feature-id 的全部 .feature（delivery-check）：每個區塊都要有一份涵蓋
     [switch]$Json
 )
 
@@ -92,17 +103,19 @@ function Read-Gherkin([string]$text) {
     return [pscustomobject]@{ background = @($bg); scenarios = $sc; skipped = $skipped; manual = $manual }
 }
 
-# spec.md → 每一次迭代的 Gherkin 區塊（沒有 `## 迭代` 的部分算第 1 次）
-function Get-SpecBlocks([string]$text) {
+# spec.md → 每一個 Gherkin 區塊 { n = 第幾次迭代（沒有 `## 迭代` 的部分算第 1 次）; start; end（結尾那行 ``` 之後）; text }。
+# 一個區塊一筆、不併起來：同一次迭代的區塊可以是不同的驗收層，各自落成一份 .feature。
+# 位置以 CRLF 換成 LF 之後的文字為準，跟 Get-IterText、Get-BlockField 用同一份。layer／ui／g 由主迴圈填。
+function Get-SpecBlockList([string]$text) {
     $text = $text -replace "`r`n", "`n"
     $iters = @([regex]::Matches($text, '(?m)^##\s*迭代\s*(\d+)') | ForEach-Object { [pscustomobject]@{ pos = $_.Index; n = [int]$_.Groups[1].Value } })
-    $blocks = @{}
+    $list = @()
     foreach ($b in [regex]::Matches($text, '(?ms)^```gherkin[^\n]*\n(.*?)^```')) {
         $n = 1
         foreach ($it in $iters) { if ($it.pos -lt $b.Index) { $n = $it.n } }
-        $blocks[$n] = ([string]$blocks[$n]) + "`n" + $b.Groups[1].Value
+        $list += [pscustomobject]@{ n = $n; start = $b.Index; end = $b.Index + $b.Length; text = $b.Groups[1].Value; layer = $null; ui = $null; g = $null }
     }
-    return $blocks
+    return $list
 }
 
 function Get-SkippedFromResults([string]$path) {
@@ -157,7 +170,7 @@ function Get-IterText([string]$text, [int]$n) {
         $next = @($heads | Where-Object { $_.Index -gt $h.Index }) | Select-Object -First 1
         if ($next) { $end = $next.Index }
     } elseif ($heads.Count) { $end = $heads[0].Index }   # 第 1 次：第一個「## 迭代」之前那段
-    return @{ region = $text.Substring($start, $end - $start); upto = $text.Substring(0, $end) }
+    return @{ region = $text.Substring($start, $end - $start); upto = $text.Substring(0, $end); start = $start; end = $end }
 }
 
 function Get-SpecField($iterText, [string]$label) {
@@ -165,6 +178,27 @@ function Get-SpecField($iterText, [string]$label) {
     foreach ($t in $iterText.region, $iterText.upto) {
         $m = @([regex]::Matches($t, $re))
         if ($m.Count) { return ($m[-1].Groups[1].Value -replace '^\*+|\*+$', '').Trim() }
+    }
+    return $null
+}
+
+# 同一次迭代有好幾個區塊時，第 $i 個區塊的驗收層／驗收方式：先看自己底下（區塊結尾到下一個區塊開頭，最後一個到這次迭代
+# 結束）最靠近的那一行；沒寫 → 這次迭代第一個區塊之前那段 → 前幾次迭代（最後寫的那一行）。**不取整段的最後一行**
+# （Get-SpecField 的做法）—— 那會讓每個區塊都拿到最後一個區塊的層。
+function Get-BlockField([string]$text, $iterText, $iterBlocks, [int]$i, [string]$label) {
+    $re = "(?m)^[ \t]*(?:[-*][ \t]+)?\**$label\**[ \t]*[：:][ \t]*(.+?)[ \t]*$"
+    $b = $iterBlocks[$i]
+    $ownEnd = if ($i + 1 -lt $iterBlocks.Count) { $iterBlocks[$i + 1].start } else { $iterText.end }
+    $tries = @(
+        @{ t = $text.Substring($b.end, [Math]::Max(0, $ownEnd - $b.end)); nearest = $true }
+        @{ t = $text.Substring($iterText.start, [Math]::Max(0, $iterBlocks[0].start - $iterText.start)); nearest = $false }
+        @{ t = $text.Substring(0, $iterText.start); nearest = $false }
+    )
+    foreach ($try in $tries) {
+        $m = @([regex]::Matches($try.t, $re))
+        if (-not $m.Count) { continue }
+        $hit = if ($try.nearest) { $m[0] } else { $m[-1] }
+        return ($hit.Groups[1].Value -replace '^\*+|\*+$', '').Trim()
     }
     return $null
 }
@@ -218,7 +252,8 @@ function Get-NameKeys($rec, [string]$featureKey = '') {
 
 # 在 git 工作區裡、比結果檔新的檔。這套流程不 commit，這次的改動全部在工作區裡。
 # 工作區底下每個 repo 都看（lib/workspace-repos.ps1）：前後端分成兩個 repo 時，只問根目錄的話後端的改動一個都看不到。
-function Get-NewerSources($repos, [string]$featureFull, [string[]]$resultFulls, [string]$docsRoot) {
+# $resultFulls：拿來比時間的那幾份（對到這份 .feature 的）；$skipFulls：全部的結果檔（它們自己不算改過的檔）。
+function Get-NewerSources($repos, [string]$featureFull, [string[]]$resultFulls, [string[]]$skipFulls, [string]$docsRoot) {
     $oldest = ($resultFulls | ForEach-Object { (Get-Item -LiteralPath $_).LastWriteTimeUtc } | Measure-Object -Minimum).Minimum
     $limit = $oldest.AddSeconds(2)
     $cands = @($featureFull)
@@ -229,7 +264,7 @@ function Get-NewerSources($repos, [string]$featureFull, [string[]]$resultFulls, 
         $cands += @((Invoke-GitUtf8 $top @('diff', '--name-only', 'HEAD')).lines) + @((Invoke-GitUtf8 $top @('ls-files', '--others', '--exclude-standard')).lines) |
             ForEach-Object { Join-Path $top $_ }
     }
-    $skip = @($resultFulls | ForEach-Object { $_ -replace '\\', '/' })
+    $skip = @($skipFulls | ForEach-Object { $_ -replace '\\', '/' })
     $docs = ($docsRoot -replace '\\', '/').Trim('/')
     $newer = @()
     foreach ($c in ($cands | Select-Object -Unique)) {
@@ -244,8 +279,9 @@ function Get-NewerSources($repos, [string]$featureFull, [string[]]$resultFulls, 
 
 $results = @()
 $exitCode = 0
+$coverage = [ordered]@{}   # spec|迭代 → 哪幾個區塊有 .feature 對到（-AllFeatures 用）
 foreach ($f in $Feature) {
-    $r = [ordered]@{ feature = ($f -replace '\\', '/'); spec = $null; feature_id = $null; iteration = $null; passed = $true; missing_steps = @(); missing_scenarios = @(); removed_scenarios = @(); removed_steps = @(); skipped_scenarios = @(); manual_scenarios = @(); skipped_tests = $null; scenarios_without_test = $null; scenarios_not_passed = $null; prior_scenarios_without_test = $null; prior_scenarios_not_passed = $null; stale_results_newer = $null; ui_method = $null; ui_method_problems = @(); ui_projects_missing = $null; ui_method_mismatch = $null; error = $null }
+    $r = [ordered]@{ feature = ($f -replace '\\', '/'); spec = $null; feature_id = $null; iteration = $null; blocks = $null; passed = $true; missing_steps = @(); missing_scenarios = @(); removed_scenarios = @(); removed_steps = @(); skipped_scenarios = @(); manual_scenarios = @(); skipped_tests = $null; scenarios_without_test = $null; scenarios_not_passed = $null; prior_scenarios_without_test = $null; prior_scenarios_not_passed = $null; stale_results_newer = $null; stale_reference = $null; spec_problems = @(); ui_method = $null; ui_method_problems = @(); ui_projects_missing = $null; ui_method_mismatch = $null; error = $null }
     try {
         if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "找不到 $f" }
         $featText = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $f).Path)
@@ -255,27 +291,69 @@ foreach ($f in $Feature) {
         if (-not $specPath) { throw '.feature 沒有 `# feature-id:` 那一行，也沒有給 -Spec —— ③ 規定 Gherkin 區塊第一行固定寫它' }
         if (-not (Test-Path -LiteralPath $specPath -PathType Leaf)) { throw "找不到 $specPath" }
         $r.spec = ($specPath -replace '\\', '/')
-        $specText = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $specPath).Path)
-        $blocks = Get-SpecBlocks $specText
-        if (-not $blocks.Count) { throw "$specPath 裡沒有 ``````gherkin 區塊" }
-        $iter = if ($Iteration -gt 0) { $Iteration } else { [int](($blocks.Keys | Measure-Object -Maximum).Maximum) }
-        if (-not $blocks.ContainsKey($iter)) { throw "$specPath 沒有第 $iter 次迭代的 Gherkin 區塊" }
+        $specFull = (Resolve-Path -LiteralPath $specPath).Path
+        $specText = [IO.File]::ReadAllText($specFull) -replace "`r`n", "`n"
+        $allBlocks = @(Get-SpecBlockList $specText)
+        if (-not $allBlocks.Count) { throw "$specPath 裡沒有 ``````gherkin 區塊" }
+        $iter = if ($Iteration -gt 0) { $Iteration } else { [int](($allBlocks | ForEach-Object { $_.n } | Measure-Object -Maximum).Maximum) }
+        $iterBlocks = @($allBlocks | Where-Object { $_.n -eq $iter })
+        if (-not $iterBlocks.Count) { throw "$specPath 沒有第 $iter 次迭代的 Gherkin 區塊" }
         $r.iteration = $iter
+        $multi = $iterBlocks.Count -gt 1
 
-        $want = Read-Gherkin $blocks[$iter]
         $have = Read-Gherkin $featText
         $r.manual_scenarios = @($have.manual)   # delivery-check 拿它核對「待人工驗證」有沒有寫進交付
 
-        # 6. 驗收方式（spec 這一半；結果檔那一半在第 4 項裡一起對）
+        # 每個區塊的情境與驗收層；驗收層是 UI 的再解析驗收方式（第 6 項 spec 這一半；結果檔那一半在第 4 項裡一起對）。
+        # 只有一個區塊時照舊：這次迭代裡的那一行，沒寫就沿用前幾次的。好幾個區塊時各讀自己底下的（Get-BlockField）。
         $iterText = Get-IterText $specText $iter
-        $layer = Get-SpecField $iterText '驗收層'
-        $ui = $null
-        if ($layer -and $layer -match $UiLayerRe) {
-            $ui = Read-UiMethod $layer (Get-SpecField $iterText '驗收方式')
-            $r.ui_method = $ui
-            $r.ui_method_problems = @($ui.problems)
+        for ($i = 0; $i -lt $iterBlocks.Count; $i++) {
+            $b = $iterBlocks[$i]
+            $b.g = Read-Gherkin $b.text
+            $b.layer = if ($multi) { Get-BlockField $specText $iterText $iterBlocks $i '驗收層' } else { Get-SpecField $iterText '驗收層' }
+            if ($b.layer -and $b.layer -match $UiLayerRe) {
+                $b.ui = Read-UiMethod $b.layer $(if ($multi) { Get-BlockField $specText $iterText $iterBlocks $i '驗收方式' } else { Get-SpecField $iterText '驗收方式' })
+            }
         }
-        $checkUi = $ui -and -not $ui.problems.Count -and $ui.kind -in 'playwright', 'vitest'
+
+        # 情境標題跨區塊重複：對不回是哪個區塊，結果檔裡的測試也分不出是哪一層的 —— spec 的問題，回 ③
+        $owner = @{}; $dups = [ordered]@{}
+        for ($i = 0; $i -lt $iterBlocks.Count; $i++) {
+            foreach ($t in $iterBlocks[$i].g.scenarios.Keys) {
+                if (-not $owner.ContainsKey($t)) { $owner[$t] = $i; continue }
+                if ($owner[$t] -eq $i) { continue }
+                if (-not $dups.Contains($t)) { $dups[$t] = @($owner[$t] + 1) }
+                $dups[$t] = @($dups[$t]) + ($i + 1)
+            }
+        }
+        foreach ($t in $dups.Keys) {
+            $r.spec_problems += "同一個情境標題出現在第 $(@($dups[$t] | Select-Object -Unique) -join '、') 個 Gherkin 區塊：$t —— 對不回是哪一層的區塊，結果檔也分不出是哪一層的測試；回 ③ 讓標題分得出層別（例：「$t（API）」「$t（畫面）」）"
+        }
+
+        # 這份 .feature 對到哪幾個區塊：含有那個區塊的情境標題（跨區塊重複的不算）。一個都沒對到 → 照舊當成這次的 .feature，
+        # 全部的區塊都要比（沒落地就是紅）；-AllFeatures 時當成前幾次迭代的，第 1 項不比 —— 這次的情境有沒有落地，
+        # 由迴圈之後的「每個區塊都有一份 .feature 涵蓋」把關。
+        $matched = @(for ($i = 0; $i -lt $iterBlocks.Count; $i++) {
+            if (@($iterBlocks[$i].g.scenarios.Keys | Where-Object { -not $dups.Contains($_) -and $have.scenarios.Contains($_) }).Count) { $i }
+        })
+        $wantIdx = @(if ($matched.Count) { $matched } elseif (-not $AllFeatures) { 0..($iterBlocks.Count - 1) })
+        if ($multi -or -not $wantIdx.Count) { $r.blocks = @($wantIdx | ForEach-Object { $_ + 1 }) }
+        $covKey = "$specFull|$iter"
+        if (-not $coverage.Contains($covKey)) { $coverage[$covKey] = [pscustomobject]@{ spec = $r.spec; iteration = $iter; blocks = $iterBlocks; covered = [Collections.Generic.HashSet[int]]::new() } }
+        foreach ($i in $matched) { [void]$coverage[$covKey].covered.Add($i) }
+
+        $want = Read-Gherkin ((@($wantIdx | ForEach-Object { $iterBlocks[$_].text })) -join "`n")
+        $iterTitles = @{}
+        foreach ($b in $iterBlocks) { foreach ($t in $b.g.scenarios.Keys) { $iterTitles[$t] = $true } }
+
+        $uiOf = @{}   # 這次要比的情境 → 它那個區塊的驗收方式（結果檔對得出工具的 Playwright／Vitest 才放進來）
+        foreach ($bi in $wantIdx) {
+            $b = $iterBlocks[$bi]
+            if (-not $b.ui) { continue }
+            if (-not $r.ui_method) { $r.ui_method = $b.ui }
+            foreach ($p in $b.ui.problems) { $r.ui_method_problems += $(if ($multi) { "第 $($bi + 1) 個區塊：$p" } else { $p }) }
+            if (-not $b.ui.problems.Count -and $b.ui.kind -in 'playwright', 'vitest') { foreach ($t in $b.g.scenarios.Keys) { $uiOf[$t] = $b.ui } }
+        }
 
         # 1. 逐字
         foreach ($title in $want.scenarios.Keys) {
@@ -311,7 +389,7 @@ foreach ($f in $Feature) {
             if ($LASTEXITCODE -eq 0 -and $old) {
                 $before = Read-Gherkin (($old -join "`n"))
                 foreach ($title in $before.scenarios.Keys) {
-                    if ($want.scenarios.Contains($title)) { continue }      # 這次迭代明講要改的那一條
+                    if ($iterTitles.ContainsKey($title)) { continue }       # 這次迭代明講要改的那一條（哪個區塊的都算）
                     if (-not $have.scenarios.Contains($title)) { $r.removed_scenarios += $title; continue }
                     foreach ($step in $before.scenarios[$title]) {
                         if ($step -notin @($have.scenarios[$title]) -and $step -notin $have.background) {
@@ -330,13 +408,18 @@ foreach ($f in $Feature) {
 
             # 4. 逐條通過。以標題開頭的對應會讓「取消訂單」也吃到「取消訂單失敗」的測試 —— 也對得上更長標題的那個 test 不算。
             $featKey = NormId ([regex]::Match($featText, '(?m)^\s*(?:Feature|功能)\s*:\s*(.+?)\s*$').Groups[1].Value)
-            $recs = @($TestResults | ForEach-Object { Get-TestRecords $_ } | ForEach-Object { [pscustomobject]@{ keys = (Get-NameKeys $_ $featKey); outcome = $_.outcome; project = $_.project; root = $_.root } })
+            # file：這筆出自哪一份結果檔 —— 第 5 項只拿對到這份 .feature 的那幾份比時間
+            $recs = @(foreach ($tr in $TestResults) {
+                $trFull = (Resolve-Path -LiteralPath $tr).Path
+                foreach ($rec in @(Get-TestRecords $tr)) { [pscustomobject]@{ keys = (Get-NameKeys $rec $featKey); outcome = $rec.outcome; project = $rec.project; root = $rec.root; file = $trFull } }
+            })
             # 「較長的標題」要看整份 .feature：這次的「取消訂單」不能吃前幾次「取消訂單並退款」的測試。
             $titles = @(@($want.scenarios.Keys) + @($have.scenarios.Keys) | Select-Object -Unique |
                         ForEach-Object { [pscustomobject]@{ title = $_; key = (NormId $_); prior = (-not $want.scenarios.Contains($_)) } })
             $r.scenarios_without_test = @(); $r.scenarios_not_passed = @()
             $r.prior_scenarios_without_test = @(); $r.prior_scenarios_not_passed = @()
-            if ($checkUi) { $r.ui_projects_missing = @(); $r.ui_method_mismatch = @() }
+            if ($uiOf.Count) { $r.ui_projects_missing = @(); $r.ui_method_mismatch = @() }
+            $usedResults = [Collections.Generic.HashSet[string]]::new()
             foreach ($t in $titles) {
                 $longer = @($titles | Where-Object { $_.key.Length -gt $t.key.Length -and $_.key.StartsWith($t.key) } | ForEach-Object { $_.key })
                 $hit = @($recs | Where-Object {
@@ -350,14 +433,16 @@ foreach ($f in $Feature) {
                     elseif ($t.title -notin $have.skipped) { $r.prior_scenarios_without_test += $t.title }
                     continue
                 }
-                # 6. 驗收方式：這次迭代的 scenario 要用宣告的工具、在宣告的每一個 project 通過
-                if ($checkUi -and -not $t.prior) {
-                    if ($ui.kind -eq 'playwright') {
+                foreach ($h in $hit) { [void]$usedResults.Add($h.file) }
+                # 6. 驗收方式：這次迭代的 scenario 要用**它那個區塊**宣告的工具、在宣告的每一個 project 通過
+                $tu = if ($t.prior) { $null } else { $uiOf[$t.title] }
+                if ($tu) {
+                    if ($tu.kind -eq 'playwright') {
                         $ok = @($hit | Where-Object { $_.outcome -eq 'passed' })
-                        $miss = @($ui.projects | Where-Object { $p = $_; -not @($ok | Where-Object { $_.project -ceq $p }).Count })
+                        $miss = @($tu.projects | Where-Object { $p = $_; -not @($ok | Where-Object { $_.project -ceq $p }).Count })
                         if ($miss.Count) { $r.ui_projects_missing += [pscustomobject]@{ scenario = $t.title; detail = ($miss -join '、') } }
                     } elseif (-not @($hit | Where-Object { $_.root -match '(?i)vitest' }).Count) {
-                        $r.ui_method_mismatch += [pscustomobject]@{ scenario = $t.title; detail = $ui.tool }
+                        $r.ui_method_mismatch += [pscustomobject]@{ scenario = $t.title; detail = $tu.tool }
                     }
                 }
                 $bad = @($hit | Where-Object { $_.outcome -ne 'passed' } | ForEach-Object { $_.outcome })
@@ -370,7 +455,14 @@ foreach ($f in $Feature) {
 
             # 5. 不過期
             if ($null -eq $WsRepos) { $WsRepos = @(Get-WorkspaceRepos (Get-Location).Path) }
-            $r.stale_results_newer = @(Get-NewerSources $WsRepos (Resolve-Path -LiteralPath $f).Path @($TestResults | ForEach-Object { (Resolve-Path -LiteralPath $_).Path }) $DocsRoot)
+            # 拿對到這份 .feature 的結果檔比時間；一筆都沒對到（全部沒有測試，上面已經紅）才拿全部的
+            $allResults = @($TestResults | ForEach-Object { (Resolve-Path -LiteralPath $_).Path })
+            $refResults = @(if ($usedResults.Count) { $usedResults } else { $allResults })
+            $r.stale_results_newer = @(Get-NewerSources $WsRepos (Resolve-Path -LiteralPath $f).Path $refResults $allResults $DocsRoot)
+            if (@($r.stale_results_newer | Where-Object { $_ }).Count) {
+                $oldestRef = $refResults | Sort-Object { (Get-Item -LiteralPath $_).LastWriteTimeUtc } | Select-Object -First 1
+                $r.stale_reference = [IO.Path]::GetRelativePath((Get-Location).Path, $oldestRef) -replace '\\', '/'
+            }
         }
 
         $r.passed = -not ($r.missing_steps.Count -or $r.missing_scenarios.Count -or $r.removed_scenarios.Count -or $r.removed_steps.Count -or
@@ -378,6 +470,7 @@ foreach ($f in $Feature) {
                           @($r.scenarios_without_test | Where-Object { $_ }).Count -or @($r.scenarios_not_passed | Where-Object { $_ }).Count -or
                           @($r.prior_scenarios_without_test | Where-Object { $_ }).Count -or @($r.prior_scenarios_not_passed | Where-Object { $_ }).Count -or
                           @($r.stale_results_newer | Where-Object { $_ }).Count -or @($r.ui_method_problems | Where-Object { $_ }).Count -or
+                          @($r.spec_problems | Where-Object { $_ }).Count -or
                           @($r.ui_projects_missing | Where-Object { $_ }).Count -or @($r.ui_method_mismatch | Where-Object { $_ }).Count)   # 沒給 -TestResults 時是 $null，而 @($null).Count 是 1
         if (-not $r.passed -and $exitCode -eq 0) { $exitCode = 2 }
     } catch {
@@ -386,8 +479,28 @@ foreach ($f in $Feature) {
     $results += [pscustomobject]$r
 }
 
+# -AllFeatures：每個區塊都要有一份 .feature 涵蓋。逐份比只看得到「給了的那幾份對不對」—— 少落一層的 .feature 比不出來。
+$uncovered = @()
+if ($AllFeatures) {
+    foreach ($c in $coverage.Values) {
+        for ($i = 0; $i -lt $c.blocks.Count; $i++) {
+            if ($c.covered.Contains($i)) { continue }
+            $uncovered += [pscustomobject]@{ spec = $c.spec; iteration = $c.iteration; block = $i + 1; layer = $c.blocks[$i].layer; scenarios = @($c.blocks[$i].g.scenarios.Keys) }
+        }
+    }
+    if ($uncovered.Count -and $exitCode -eq 0) { $exitCode = 2 }
+}
+
+# 「迭代 N」；好幾個區塊時加上比的是第幾個，一個都沒對到（-AllFeatures 的前幾次迭代那幾份）講明不含這次的情境
+function Format-Where($r) {
+    $w = "迭代 $($r.iteration)"
+    if ($null -eq $r.blocks) { return $w }
+    if (@($r.blocks).Count) { return "$w，第 $(@($r.blocks) -join '、') 個 Gherkin 區塊" }
+    return "$w，不含這次的情境"
+}
+
 if ($Json) {
-    [pscustomobject]@{ passed = ($exitCode -eq 0); results = $results } | ConvertTo-Json -Depth 6 -Compress
+    [pscustomobject]@{ passed = ($exitCode -eq 0); results = $results; uncovered_blocks = $uncovered } | ConvertTo-Json -Depth 6 -Compress
 } else {
     foreach ($r in $results) {
         if ($r.error) { [Console]::Error.WriteLine("[gherkin-check] $($r.feature)：$($r.error)"); continue }
@@ -398,9 +511,10 @@ if ($Json) {
             } elseif ($r.ui_method -and $r.ui_method.kind -notin 'playwright', 'vitest') {
                 $extra += "（驗收方式 $($r.ui_method.tool) 從結果檔看不出工具，交給 reviewer 對）"
             }
-            "[gherkin-check] OK — $($r.feature) 對 $($r.spec)（迭代 $($r.iteration)）逐字一致、既有的沒動、沒有略過$extra。"; continue
+            "[gherkin-check] OK — $($r.feature) 對 $($r.spec)（$(Format-Where $r)）逐字一致、既有的沒動、沒有略過$extra。"; continue
         }
-        [Console]::Error.WriteLine("[gherkin-check] $($r.feature) 對 $($r.spec)（迭代 $($r.iteration)）：")
+        [Console]::Error.WriteLine("[gherkin-check] $($r.feature) 對 $($r.spec)（$(Format-Where $r)）：")
+        foreach ($s in @($r.spec_problems)) { if ($s) { [Console]::Error.WriteLine("  - spec 的問題：$s") } }
         foreach ($s in $r.missing_scenarios) { [Console]::Error.WriteLine("  - spec 的 scenario 不在 .feature 裡（或標題被改了）：$s") }
         foreach ($s in $r.missing_steps)     { [Console]::Error.WriteLine("  - 步驟沒有逐字照抄（$($s.scenario)）：$($s.step)") }
         foreach ($s in $r.removed_scenarios) { [Console]::Error.WriteLine("  - 既有的 scenario 被刪了：$s —— QA 的工作區，刪掉不會有任何測試變紅") }
@@ -414,7 +528,10 @@ if ($Json) {
         foreach ($s in @($r.ui_method_problems)) { if ($s) { [Console]::Error.WriteLine("  - $s") } }
         foreach ($s in @($r.ui_projects_missing)) { if ($s) { [Console]::Error.WriteLine("  - 這條 scenario 沒有在「驗收方式」宣告的 project 通過：$($s.scenario)（缺 $($s.detail)）—— 要給 Playwright 的 JUnit（testsuite hostname 就是 project 名稱），而且每個宣告的 project 都要跑") } }
         foreach ($s in @($r.ui_method_mismatch))  { if ($s) { [Console]::Error.WriteLine("  - 這條 scenario 的測試不是「驗收方式」宣告的工具（$($s.detail)）跑出來的：$($s.scenario) —— 給那個工具的 JUnit，或回 ③ 改驗收方式") } }
-        if (@($r.stale_results_newer | Where-Object { $_ }).Count) { [Console]::Error.WriteLine("  - 結果檔比這些改過的檔舊，不是現在這份程式碼的結果，重跑測試再檢查：$((@($r.stale_results_newer) | Select-Object -First 5) -join '、')") }
+        if (@($r.stale_results_newer | Where-Object { $_ }).Count) { [Console]::Error.WriteLine("  - 結果檔比這些改過的檔舊，不是現在這份程式碼的結果，重跑測試再檢查$(if ($r.stale_reference) { "（要重跑的是 $($r.stale_reference) 那一套）" })：$((@($r.stale_results_newer) | Select-Object -First 5) -join '、')") }
+    }
+    foreach ($u in $uncovered) {
+        [Console]::Error.WriteLine("[gherkin-check] $($u.spec)（迭代 $($u.iteration)）第 $($u.block) 個 Gherkin 區塊（驗收層：$(if ($u.layer) { $u.layer } else { '沒寫' })）沒有任何一份 .feature 涵蓋：$(@($u.scenarios) -join '、') —— 那一層的 .feature 還沒落地，或沒放進 -Feature")
     }
 }
 exit $exitCode

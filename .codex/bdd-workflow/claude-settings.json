@@ -62,6 +62,7 @@
       "Bash(pwsh -NoProfile -File .codex/scripts/dlp-residual-scan.ps1*)",
       "Bash(pwsh -NoProfile -File .codex/scripts/gherkin-check.ps1*)",
       "Bash(pwsh -NoProfile -File .codex/scripts/guideline-gate.ps1*)",
+      "Bash(pwsh -NoProfile -File .codex/scripts/guideline-must.ps1*)",
       "Bash(pwsh -NoProfile -File .codex/scripts/impact-scope.ps1*)",
       "Bash(pwsh -NoProfile -File .codex/scripts/repo-index.ps1*)",
       "Bash(pwsh -NoProfile -File .codex/scripts/sql-scan.ps1*)",
@@ -72,6 +73,7 @@
       "PowerShell(pwsh -NoProfile -File .codex/scripts/dlp-residual-scan.ps1*)",
       "PowerShell(pwsh -NoProfile -File .codex/scripts/gherkin-check.ps1*)",
       "PowerShell(pwsh -NoProfile -File .codex/scripts/guideline-gate.ps1*)",
+      "PowerShell(pwsh -NoProfile -File .codex/scripts/guideline-must.ps1*)",
       "PowerShell(pwsh -NoProfile -File .codex/scripts/impact-scope.ps1*)",
       "PowerShell(pwsh -NoProfile -File .codex/scripts/repo-index.ps1*)",
       "PowerShell(pwsh -NoProfile -File .codex/scripts/sql-scan.ps1*)"

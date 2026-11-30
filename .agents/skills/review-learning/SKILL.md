@@ -1,7 +1,7 @@
 ---
 name: review-learning
-version: 1.1.0
-description: "Use when: 使用者要把審核（⑤）一再抓到的問題變成團隊規範（「把審核常抓到的問題整理成規範」「reviewer 一直抓同一種錯」「從 review 學規則」）。讀 sdlc.ps1 learn → 歸類 → 起草 rules.json／guidelines/*.md → 使用者確認 → 才寫。"
+version: 1.2.0
+description: "Use when: 使用者要把審核（⑤）一再抓到的問題變成團隊規範（「把審核常抓到的問題整理成規範」「reviewer 一直抓同一種錯」「從 review 學規則」）；或交付之後才發現某條規範沒被照做（「為什麼沒照規範」「guidelines 寫了卻沒執行」）。讀 sdlc.ps1 learn／guideline-must.ps1 → 歸類或找出沒生效的原因 → 起草 rules.json／guidelines/*.md → 使用者確認 → 才寫。"
 ---
 
 # 把一再被抓的錯，往前移成規範
@@ -46,7 +46,7 @@ pwsh .codex/scripts/sdlc.ps1 learn -Json
 
 - `id`：kebab-case，不跟 `ruleIds` 撞名。
 - `applies-to`：只列這類錯會出現的副檔名。
-- `severity`：先給 `warn`。`block` 會讓那次寫檔直接失敗 —— 只有使用者明講要擋才用。
+- `severity`：先給 `warn`。`block` 會讓那次寫檔直接失敗 —— 只有使用者明講要擋才用。**是公司明定一定要守的，提議 `block`**：`warn` 只提醒，擋不住。
 - `message` 寫「為什麼錯」，`fix` 寫「改成什麼」。
 
 **驗兩次，都要做：**
@@ -61,7 +61,7 @@ pwsh .codex/scripts/sdlc.ps1 learn -Json
 
 `.md` 的一條：
 
-- 放進讀者對得上的檔 —— `coding.md`（實作）、`testing.md`（測試）、`sql.md`（查詢或 schema）、`api.md`（對外 API）。**不要新開檔名**：沒有 agent 讀的檔不會生效，而且完全靜默。檔不存在就提議建那個檔名。只跟某個元件（Kafka、Redis…）有關的例外：寫進 `guidelines/components/` 那一份；還沒有就提議建一份，附檔頭的 `applies-when`（格式見 `.codex/bdd-workflow/guidelines-guide.md`），改完跑 `component-match.ps1 -Validate`。
+- 放進讀者對得上的檔 —— `coding.md`（實作）、`testing.md`（測試）、`sql.md`（查詢或 schema）、`api.md`（對外 API）。**盡量不要新開檔名**：其他檔名的頂層 `.md` 每次委派都讀，多一份就每次多付一份 token。檔不存在就提議建那個檔名。只跟某個元件（Kafka、Redis…）有關的例外：寫進 `guidelines/components/` 那一份；還沒有就提議建一份，附檔頭的 `applies-when`（格式見 `.codex/bdd-workflow/guidelines-guide.md`），改完跑 `component-match.ps1 -Validate`。
 - 一行，祈使句，寫得出「違反了會怎麼壞」。預設放 `## SHOULD`；放 `## MUST` 等於讓 reviewer 把它判成必修、佔掉修正輪，要使用者選。
 - 每份 `.md` 有 150 行上限（檔頭寫的），加之前先數。
 
@@ -91,6 +91,25 @@ pwsh -NoProfile -File .codex/scripts/agent-lint.ps1
 ```
 
 都要 exit 0。最後跟他說哪幾條進了哪個檔，以及：規範只對**之後**的寫檔與委派生效；`guidelines/` 升級時不會被覆蓋，用 submodule 共用的話要另外 commit 到那個 repo。
+
+## 交付之後才發現沒照規範
+
+使用者問「為什麼沒照 {某條規範}」—— 規範寫了卻沒生效，**先找出卡在哪一層，再提議補哪裡**（不用等兩個需求：這一條已經是團隊明定的）。跑：
+
+```
+pwsh -NoProfile -File .codex/scripts/guideline-must.ps1 -FeatureId {那個需求}
+```
+
+照順序對，第一個成立的就是原因：
+
+1. **那條不在清單上** → 沒有人讀到它。看它在哪：不是 `.md`、在子目錄、只在連結指向的文件裡 → 摘成頂層 `.md` 的一條；寫在「這裡不管的事」底下（清單會標 `!`）→ 搬到 `## MUST` 或 `## SHOULD`。
+2. **在清單上，但是 `#S`** → 它是 SHOULD：照做是「盡量」，審核只給 [建議]。團隊要的是一定要守 → 提議搬進 `## MUST`；標了【強制】卻不在 MUST 底下的，清單也會標 `!`。
+3. **是 `#M`** → 看那個需求的 `bdd-docs/{id}/review.md`「## 規範核對」那一條怎麼判：
+   - 判「符合」或「不適用」→ 審核判錯。判得出來的（一個 regex 就知道錯）提議寫成 `rules.json` 的 `block`；判不出來的，條文改寫得更具體（寫出違反了會怎麼壞、舉一個反例）。
+   - 根本沒有那一行 → 那個需求是 5.3.0 以前審的，或審核之後規範檔改過、編號移了。
+4. **規則在 `rules.json` 卻沒擋下** → `severity` 是 `warn`（只提醒），或 hooks 沒有被信任（`sdlc.ps1 doctor` 看得到）。
+
+已經交付的那一處，照一般的需求或 bug 流程修；這裡只處理「下一次別再漏」。提議照上面「4. 問使用者」的格式問，同意了才寫。
 
 ## 不要
 

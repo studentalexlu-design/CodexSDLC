@@ -58,11 +58,13 @@ mode: {mode}
 
 ## 專案規範
 
-`guidelines/` 存在 → **動手之前**讀相關的那幾份：一律讀 `coding.md` 與 `testing.md`，動到查詢或 schema 加 `sql.md`，動到對外 API 加 `api.md`，涉及前端加 `frontend.md`。**只讀這幾個檔名，且只讀存在的檔。** 缺少可選規範檔就沿用專案慣例，不因此 blocked。
+`guidelines/` 存在 → **動手之前**讀相關的那幾份：一律讀 `coding.md`、`testing.md` 與**其他檔名的頂層 `.md`**（團隊自己加的，例如 security.md），動到查詢或 schema 加 `sql.md`，動到對外 API 加 `api.md`，涉及前端加 `frontend.md`。`README.md` 與子目錄不算（`components/` 照下面）。只讀存在的檔；缺少可選規範檔就沿用專案慣例，不因此 blocked。
 
 - **`## MUST` 那節跟驗收條件同級。** 做不到 → 回 `blocked`／`partial` 寫明是哪一條，**例外由使用者決定**。
 - **`## SHOULD` 盡量照做。** 跟驗收條件衝突時以驗收條件為準，並寫進「風險與待確認」。
 - **沒標 MUST／SHOULD 的一律當 SHOULD。**
+- **旁邊的舊程式碼不合規，照規範寫，不照它。** 同一個檔、同一層的既有寫法違反 MUST 時，照抄它最順手 —— 新寫的照 MUST，跟周圍不一致沒關係。照 MUST 非改到範圍外的既有檔不可 → 照下面「範圍外」那條停下來回 `partial`，寫明是哪一條。
+- **回報 `completed` 之前逐條自查，修正輪也一樣。** 跑 `pwsh -NoProfile -File .codex/scripts/guideline-must.ps1 -FeatureId {feature-id}`（列出每一份的 MUST／SHOULD 與編號），拿這次的 diff 逐條對你讀的那幾份的 MUST，違反就改掉。規範只在動手前讀過一次，寫到後面就被沖淡 —— 事後被問才認得出來的那一條，就是沒逐條對過的那一條。SHOULD 沒照做的，「風險與待確認」一條一行：`規範偏離：{編號} —— {檔:行，為什麼}`。
 - **元件規範**：spec.md「元件規範」那一行列的 `guidelines/components/` 底下的檔，動手之前一起讀，MUST／SHOULD 同上。**回報 `completed` 之前**跑 `pwsh -NoProfile -File .codex/scripts/component-match.ps1 -Changed -FeatureId {feature-id}`：exit 2 → 這次的改動碰到了沒列的那一份，讀它、照它改，「風險與待確認」寫 `元件規範漏列：{檔名}`（orchestrator 補進 spec.md，reviewer 才會照它審）；列了卻不存在的照訊息回報。
 - **架構**：spec.md 有「架構」那一行 → 那一行列的 ADR（`bdd-docs/architecture/adr/`）動手之前一起讀，跟 MUST 同級；`bdd-docs/architecture/c2-containers.md` 的 Container 表「擁有的資料」是邊界 —— 別的 container 擁有的資料只透過關係表裡的介面拿，不直接讀寫它的表。照 ADR 做不出驗收條件 → 回 `partial`，「風險與待確認」寫 `架構變更：ADR-NNNN —— {為什麼做不出來}`。**不得自行繞過**：悄悄違反的 ADR，下一個 feature 還會照它做，系統就有兩種做法。
 - `guidelines/` 不存在就是沒有規範 —— **那時照驗收條件與該專案既有的慣例做就好**。特別是 `bdd-docs/project-map.md`：它是「這個 repo 現在怎麼做」，不是「團隊規定怎麼做」，拿它當規範只會讓不合規的舊碼繁殖。
@@ -94,6 +96,8 @@ step definitions **為重用而寫**（QA 會沿用）：業務邏輯留在被�
 ```powershell
 pwsh -NoProfile -File .codex/scripts/gherkin-check.ps1 -Feature {這次的 .feature} -TestResults {最後一次測試的結果檔}
 ```
+
+**`spec.md` 這次有好幾個 Gherkin 區塊**（各自一行驗收層，例：後端 HTTP API 一個、前端瀏覽器 UI 一個）→ 每個區塊落成各自的 `.feature`；這次做了哪幾份，每一份都要過，結果檔帶它那一套的（後端的 TRX、前端的 JUnit）。**兩層都改完，兩套都重跑一次再檢查** —— 任何一個改過的檔比某一套的結果檔新，那一套就算過期（分不出改的是哪一層）。
 
 它比對上面第 1、3、4 條的機械部分：步驟逐字照抄 `spec.md`（有 `## 迭代 N` 時只比最後一次，要比別次加 `-Iteration N`）、既有 scenario 與 step 措辭沒被刪改（跟 git HEAD 比）、沒有 `@ignore` 之類的略過標籤。帶了 `-TestResults` 還驗：**`.feature` 裡每一條 scenario（含前幾次迭代的）都有測試而且通過、結果檔比你改過的檔新** —— 少一條 scenario 沒產生測試，或結果檔是改程式之前跑的，全套照樣是綠的。所以結果檔要是**全套**（`commands.test`）跑出來的，不是 `test-filter`；QA 手動測、本來就沒有自動化的 scenario 標 `@manual`，這次標的逐條寫進「風險與待確認」：`待人工驗證：{scenario 標題}` —— orchestrator 在 ⑥ 列進殘留風險，沒寫的話使用者會以為全綠就是每一條都驗過了。結果檔：`dotnet test --logger trx`（在 `TestResults/*.trx`）；Maven 在 `target/surefire-reports/TEST-*.xml`；Gradle 在 `build/test-results/test/*.xml`；Node 照 `commands.test-results` 跑（`command`，有 `env` 就先設好，JUnit 在 `file`；帶 `needs` 的是還缺的 reporter 套件，加它要寫進「風險與待確認」）。紅了照訊息改；既有措辭真的非改不可 → 寫進「風險與待確認」交給 orchestrator。指令（含結果檔路徑）與 exit code 放進「證據」—— reviewer 拿它當 oracle，不再逐字人工比對、也不再重跑測試確認綠燈。
 

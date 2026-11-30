@@ -552,7 +552,11 @@ function Test-Guidelines([string]$target, [string]$source) {
                 text  = "新版的 agent 會讀 guidelines/ 底下這幾個檔名：$($wanted -join '、')；你缺 $($missing -join '、')。缺的那幾節規範不會生效，而且完全靜默。**不要建空檔** —— 空檔會讓 agent-lint 檢查 8 過關而內容是空的。"
             }
         }
-        $orphan = @($have | Where-Object { $_ -ne 'README.md' -and $_ -notin $wanted })
+        # 5.3.0 起其他檔名的頂層 .md 每次讀：implementer 自查、reviewer 核對都用 guideline-must.ps1，它列出每一份。
+        # 兩邊都提到那支腳本時沒有 orphan；任何一邊沒有（舊版、或被改掉了）就照舊比檔名（同 agent-lint 檢查 8）。
+        $readsAll = @('implementer', 'reviewer' | Where-Object {
+            $p = Join-Path $adir "$_.toml"; (Test-Path $p) -and ([IO.File]::ReadAllText($p) -match 'guideline-must\.ps1') }).Count -eq 2
+        $orphan = @(if (-not $readsAll) { $have | Where-Object { $_ -ne 'README.md' -and $_ -notin $wanted } })
         if ($orphan.Count -gt 0) {
             $findings += [pscustomobject]@{
                 level = 'warn'; code = 'orphan'
