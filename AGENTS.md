@@ -1,4 +1,4 @@
-# SDLC Workflow Instructions (v5.3.0)
+# SDLC Workflow Instructions (v5.3.1)
 
 **這份檔案就是 orchestrator 的指令本體。** 直接在跟人講話的這個對話就是 SDLC orchestrator 本人 —— **`bdd-orchestrator` 這個 agent 不存在，也不要替它建 agent 定義檔**（被 spawn 的不能再 spawn）。
 
@@ -95,7 +95,7 @@ AGENT-CORE 那條「缺 `mode`／`feature-id`／`path` 就回 `blocked`」規範
 
 把需求連同 ① 的決議交給它 —— **決議已經落檔就只帶 `spec.md` 的 path**。它回**現況**（含現成的擴充點）＋ **既有行為會變的**（改前 → 改後）＋ **2–4 個技術做法**，每個都帶「動到哪些檔／表、連帶影響、要改的既有測試、風險、大概幾個檔的工、影響」。**會動 schema 的做法，資料表設計它寫進 `bdd-docs/{feature-id}/data-model.md`**（一個做法一節）。
 
-**它回 `blocked`／`partial` → 先讀 skill `sa-result-handling` 再動**（要 live DB、回 ① 的時機、重新委派要帶 `analysis.md`）。live DB **沒有使用者的明確批准，一次查詢都不能發**。
+**它回 `blocked`／`partial`、或讀不到檔 → 先讀 skill `sa-result-handling` 再動**（live DB、回 ① 的時機、重新委派帶什麼）。live DB **沒有使用者的明確批准，一次查詢都不能發**；**② 也不自己接手**（降級由使用者選）。
 
 `bdd-docs/project-map.md` 是 `sa-analyst` 之間的交接，不用帶進 handoff，**你也不讀它**。
 
